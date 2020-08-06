@@ -34,6 +34,7 @@
 #include <asm/kmap_size.h>
 #include <linux/android_kabi.h>
 #include <linux/android_vendor.h>
+#include <linux/seqlock.h>
 #include <linux/kcsan.h>
 
 /* task_struct member predeclarations (sorted alphabetically): */
