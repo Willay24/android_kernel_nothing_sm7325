@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0
 
+export CFLAGS_UBSAN :=
+
 # Enable available and selected UBSAN features.
 ubsan-cflags-$(CONFIG_UBSAN_ALIGNMENT)		+= -fsanitize=alignment
 ubsan-cflags-$(CONFIG_UBSAN_BOUNDS_STRICT)	+= -fsanitize=bounds-strict
