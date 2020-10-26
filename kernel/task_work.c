@@ -28,7 +28,9 @@ int
 task_work_add(struct task_struct *task, struct callback_head *work, int notify)
 {
 	struct callback_head *head;
+#ifndef TIF_NOTIFY_SIGNAL
 	unsigned long flags;
+#endif
 
 	do {
 		head = READ_ONCE(task->task_works);
@@ -42,6 +44,9 @@ task_work_add(struct task_struct *task, struct callback_head *work, int notify)
 		set_notify_resume(task);
 		break;
 	case TWA_SIGNAL:
+#if defined(TIF_NOTIFY_SIGNAL)
+		set_notify_signal(task);
+#else
 		/*
 		 * Only grab the sighand lock if we don't already have some
 		 * task_work pending. This pairs with the smp_store_mb()
@@ -53,6 +58,7 @@ task_work_add(struct task_struct *task, struct callback_head *work, int notify)
 			signal_wake_up(task, 0);
 			unlock_task_sighand(task, &flags);
 		}
+#endif
 		break;
 	}
 
