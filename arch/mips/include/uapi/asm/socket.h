@@ -137,6 +137,8 @@
 
 #define SO_NETNS_COOKIE		71
 
+#define SO_PREFER_BUSY_POLL	69
+
 #if !defined(__KERNEL__)
 
 #if __BITS_PER_LONG == 64
