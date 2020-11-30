@@ -138,6 +138,7 @@
 #define SO_NETNS_COOKIE		71
 
 #define SO_PREFER_BUSY_POLL	69
+#define SO_BUSY_POLL_BUDGET	70
 
 #if !defined(__KERNEL__)
 
