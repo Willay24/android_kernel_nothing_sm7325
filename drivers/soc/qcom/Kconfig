@@ -975,6 +975,18 @@ config QCOM_SYSMON_SUBSYSTEM_STATS
 	  by the respective subsystem. Power stats gets updated after
 	  DSP clock change event.
 
+config NOTHING_POWERINFO_RPMH
+	bool "RPMH move to sysfs"
+	default n
+	help
+		This option move d/qcom_sleep_stats to sys/module/soc_sleep_sleep
+
+config NOTHING_POWERINFO_STANDBY
+	bool "powerinfo standby debug"
+	default n
+	help
+		This option open powerinfo standby debug
+
 config QCOM_WDT_CORE
 	tristate "Qualcomm Technologies, Inc. Watchdog Support"
 	depends on ARCH_QCOM
@@ -1186,6 +1198,19 @@ config QCOM_PANEL_EVENT_NOTIFIER
 	  can use these notifications for power saving or align its operations
 	  with display panel power state.
 
+config NT_DISPLAY_NOTIFIER
+	tristate "hbm&ui event notifier"
+	help
+	  Enabling this option adds nt display hbm&ui event notifier driver.
+	  This driver is responsible for notifying clients, such as fingerprint,
+	  interested in display hbm&ui status to decide capture image or not.
+
+config NT_TOUCH_NOTIFIER
+	tristate "TP fod event notifier"
+	help
+	  Enabling this option adds nt TP fod event notifier driver.
+	  This driver is responsible for notifying clients, such as fingerprint.
+
 config RENAME_BLOCK_DEVICE
 	tristate "Rename block device node in /dev"
 	default n
@@ -1253,6 +1278,16 @@ config MSM_SEB_RPMSG
 	  opened by remote processor. It doesn't maintain state machine
 	  and is probed when Slate opens channel and removed when the
 	  channel is closed by remote processor.
+
+config MSM_EXT_DISPLAY
+	bool "MSM External Display Driver"
+	depends on DRM
+	help
+	  Enabling this option adds MSM External Display Driver.
+	  External Display driver was added to support the communication
+	  between external display driver and its counterparts.
+	  This should be enabled to support audio & video over HDMI or
+	  DP for hot pluggable sink devices.
 
 config SDX_EXT_IPC
 	tristate "QCOM external ipc driver"
