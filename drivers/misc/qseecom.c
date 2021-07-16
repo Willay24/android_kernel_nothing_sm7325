@@ -2528,6 +2528,7 @@ static int __qseecom_reentrancy_process_incomplete_cmd(
 			pr_err("Service %d does not exist\n", lstnr);
 			rc = -ERESTARTSYS;
 			ptr_svc = NULL;
+			table = NULL;
 			status = QSEOS_RESULT_FAILURE;
 			goto err_resp;
 		}
