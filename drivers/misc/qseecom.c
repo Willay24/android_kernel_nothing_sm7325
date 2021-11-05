@@ -2999,16 +2999,14 @@ static int qseecom_load_app(struct qseecom_dev_handle *data, void __user *argp)
 				}
 			}
 
+			if (resp.result != QSEOS_RESULT_SUCCESS) {
+				pr_err("scm_call failed resp.result unknown, %d\n",
+					resp.result);
+				ret = -EFAULT;
+				goto loadapp_err;
+			}
 		} while ((resp.result == QSEOS_RESULT_BLOCKED_ON_LISTENER) ||
 			(resp.result == QSEOS_RESULT_INCOMPLETE));
-
-		if (resp.result != QSEOS_RESULT_SUCCESS) {
-			pr_err("scm_call failed resp.result unknown, %d\n",
-				resp.result);
-			ret = -EFAULT;
-			goto loadapp_err;
-		}
-
 		app_id = resp.data;
 
 		entry = kmalloc(sizeof(*entry), GFP_KERNEL);
