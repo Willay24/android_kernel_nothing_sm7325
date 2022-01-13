@@ -982,4 +982,6 @@ endif # INPUT_PWRKEY_SYNC_PANIC
 
 endif # INPUT_PWRKEY_SYNC
 
+source "drivers/input/misc/aw8624_haptic/Kconfig"
+
 endif
