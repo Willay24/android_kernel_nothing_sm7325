@@ -192,7 +192,6 @@ struct fts_ts_data {
     struct delayed_work prc_work;
     struct delayed_work gesture_work;
     struct work_struct resume_work;
-    struct work_struct suspend_work;
     wait_queue_head_t ts_waitqueue;
     struct ftxxxx_proc proc;
     struct ftxxxx_proc proc_ta;
@@ -252,10 +251,11 @@ struct fts_ts_data {
     struct pinctrl_state *pins_suspend;
     struct pinctrl_state *pins_release;
 #endif
-#ifdef CONFIG_DRM_PANEL
-    struct notifier_block drm_notifier;
+#if defined(CONFIG_FB) || defined(CONFIG_DRM)
+    struct notifier_block fb_notif;
+#elif defined(CONFIG_HAS_EARLYSUSPEND)
+    struct early_suspend early_suspend;
 #endif
-    int single_tap_pressed;
 };
 
 enum _FTS_BUS_TYPE {
@@ -290,10 +290,6 @@ enum _FTS_GESTURE_BMODE {
 * Global variable or extern global variabls/functions
 *****************************************************************************/
 extern struct fts_ts_data *fts_data;
-
-#if defined(CONFIG_DRM_PANEL)
-struct drm_panel *fts_get_panel(void);
-#endif
 
 /* communication interface */
 int fts_read(u8 *cmd, u32 cmdlen, u8 *data, u32 datalen);
