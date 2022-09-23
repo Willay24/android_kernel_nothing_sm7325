@@ -31,6 +31,8 @@ typedef struct TfaIrqName {
 #include "tfa9873_tfafieldnames.h"
 #include "tfa9873_tfafieldnames_B0.h"
 #include "tfa9874_tfafieldnames.h"
+#include "tfa9875_tfafieldnames.h"
+#include "tfa9875_tfafieldnames_A1.h"
 #include "tfa9878_tfafieldnames.h"
 #include "tfa9894_tfafieldnames.h"
 #include "tfa9894_tfafieldnames_N2.h"
