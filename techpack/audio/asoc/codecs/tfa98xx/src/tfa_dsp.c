@@ -42,6 +42,7 @@ void tfanone_ops(struct tfa_device_ops *ops);
 void tfa9872_ops(struct tfa_device_ops *ops);
 void tfa9873_ops(struct tfa_device_ops *ops);
 void tfa9874_ops(struct tfa_device_ops *ops);
+void tfa9875_ops(struct tfa_device_ops *ops);
 void tfa9878_ops(struct tfa_device_ops *ops);
 void tfa9912_ops(struct tfa_device_ops *ops);
 void tfa9888_ops(struct tfa_device_ops *ops);
@@ -294,6 +295,17 @@ void tfa_set_query_info(struct tfa_device *tfa)
 		tfa->daimap = Tfa98xx_DAI_TDM;
 		tfa9874_ops(&tfa->dev_ops); /* register device operations */
 		break;
+	case 0x75:
+		/* tfa9875 */
+		tfa->supportDrc = supportYes;
+		tfa->tfa_family = 2;
+		tfa->spkr_count = 1;
+		tfa->has_msg = 1;
+		tfa->is_probus_device = 1;
+		tfa->advance_keys_handling = 1;
+		tfa->daimap = Tfa98xx_DAI_TDM;
+		tfa9875_ops(&tfa->dev_ops);
+		break;
 	case 0x78:
 		/* tfa9878 */
 		tfa->supportDrc = supportYes;
@@ -393,6 +405,7 @@ int tfa98xx_dev2family(int dev_type)
 	case 0x73:
 	case 0x13:
 	case 0x74:
+	case 0x75:
     case 0x78:
     case 0x94:
 		return 2;
@@ -462,6 +475,7 @@ enum Tfa98xx_DMEM tfa98xx_filter_mem(struct tfa_device *tfa, int filter_index, u
 		case 0x72:
 		case 0x73:
 		case 0x74:
+		case 0x75:
         case 0x78:
         case 0x13:
 		default:
@@ -2646,6 +2660,8 @@ enum Tfa98xx_Error tfa_show_current_state(struct tfa_device *tfa)
 	if (tfa->tfa_family == 2 && tfa->verbose) {
 		if (tfa_is_94_N2_device(tfa))
 			manstate = tfa_get_bf(tfa, TFA9894N2_BF_MANSTATE);
+		else if ((tfa->rev & 0xff) == 0x75)
+			manstate = tfa_get_bf(tfa, TFA9875_BF_MANSTATE);
 		else
 			manstate = TFA_GET_BF(tfa, MANSTATE);
 		if (manstate < 0)
@@ -2705,8 +2721,13 @@ enum Tfa98xx_Error tfaGetFwApiVersion(struct tfa_device *tfa, unsigned char *pFi
 		}
 		pFirmwareVersion[0] = (buffer >> 16) & 0xff;
 		pFirmwareVersion[1] = (buffer >> 8) & 0xff;
-		pFirmwareVersion[2] = (buffer >> 6) & 0x03;
-		pFirmwareVersion[3] = (buffer)      & 0x3f;
+		if ((pFirmwareVersion[0] != 2) && (pFirmwareVersion[1] >= 33)) {
+			pFirmwareVersion[2] = (buffer >> 3) & 0x1F;
+			pFirmwareVersion[3] = buffer & 0x07;
+		} else {
+			pFirmwareVersion[2] = (buffer >> 6) & 0x03;
+			pFirmwareVersion[3] = buffer & 0x3f;
+		}
 	}
 	else
 	{
@@ -2733,8 +2754,13 @@ enum Tfa98xx_Error tfaGetFwApiVersion(struct tfa_device *tfa, unsigned char *pFi
 		/* Split 3rd byte into two seperate ITF version fields (3rd field and 4th field) */
 		pFirmwareVersion[0] = (buffer[0]);
 		pFirmwareVersion[1] = (buffer[1]);
-		pFirmwareVersion[3] = (buffer[2])      & 0x3f;
-		pFirmwareVersion[2] = (buffer[2] >> 6) & 0x03;
+		if ((pFirmwareVersion[0] != 2) && (pFirmwareVersion[1] >= 33)) {
+			pFirmwareVersion[3] = buffer[2] & 0x07;
+			pFirmwareVersion[2] = (buffer[2] >> 3) & 0x1F;
+		} else {
+			pFirmwareVersion[3] = buffer[2] & 0x3f;
+			pFirmwareVersion[2] = (buffer[2] >> 6) & 0x03;
+		}
 		
 	}
 
@@ -2744,7 +2770,7 @@ enum Tfa98xx_Error tfaGetFwApiVersion(struct tfa_device *tfa, unsigned char *pFi
 		   Firmware cannot return the 4th field (mono/stereo) of ITF version correctly, as it requires 
 		   certain set of messages to be sent before it can detect itself as a mono/stereo configuration.
 		   Hence, HostSDK need to handle this at system level */
-		if ((pFirmwareVersion[0] != 2) && (pFirmwareVersion[1] >= 31)) {
+		if ((pFirmwareVersion[0] == 8) && (pFirmwareVersion[1] >= 31)) {
 			pFirmwareVersion[3] = 1;
 		}
 	}
@@ -3221,10 +3247,14 @@ enum tfa_error tfa_dev_start(struct tfa_device *tfa, int next_profile, int vstep
 			goto error_exit;
 
 		/* Make sure internal oscillator is running for DSP devices (non-dsp and max1 this is no-op) */
-		tfa98xx_set_osc_powerdown(tfa, 0);
+		if (strstr(tfaContProfileName(tfa->cnt, tfa->dev_idx, next_profile), ".standby") != NULL) {
+			pr_info("Skip powering on device, in standby profile!\n");
+		} else {
+			tfa98xx_set_osc_powerdown(tfa, 0);
 
-		/* Go to the Operating state */
-		tfa_dev_set_state(tfa, TFA_STATE_OPERATING, 0);
+			/* Go to the Operating state */
+			tfa_dev_set_state(tfa, TFA_STATE_OPERATING, 0);
+		}
 	}
 	active_profile = tfa_dev_get_swprof(tfa);
 
@@ -3409,6 +3439,8 @@ int tfa_reset(struct tfa_device *tfa)
 			for (retry_cnt = 0; retry_cnt < TFA98XX_WAITRESULT_NTRIES; retry_cnt++) {
 				if (tfa_is_94_N2_device(tfa))
 					state = tfa_get_bf(tfa, TFA9894N2_BF_MANSTATE);
+				else if ((tfa->rev & 0xff) == 0x75)
+					state = tfa_get_bf(tfa, TFA9875_BF_MANSTATE);
 				else
 					state = TFA_GET_BF(tfa, MANSTATE);
 				if (state < 0) {
@@ -3966,6 +3998,8 @@ enum tfa_state tfa_dev_get_state(struct tfa_device *tfa)
 	else /* family 2 */ {
 		if (tfa_is_94_N2_device(tfa))
 			manstate = tfa_get_bf(tfa, TFA9894N2_BF_MANSTATE);
+		else if ((tfa->rev & 0xff) == 0x75)
+			manstate = tfa_get_bf(tfa, TFA9875_BF_MANSTATE);
 		else
 			manstate = TFA_GET_BF(tfa, MANSTATE);
 		switch (manstate) {
@@ -4089,6 +4123,9 @@ enum Tfa98xx_Error tfa_status(struct tfa_device *tfa)
 {
 	int value;
 	uint16_t val;
+
+	if (tfa->dev_ops.tfa_status != NULL)
+		return tfa->dev_ops.tfa_status(tfa);
 
 	/*
 	 * check IC status bits: cold start
