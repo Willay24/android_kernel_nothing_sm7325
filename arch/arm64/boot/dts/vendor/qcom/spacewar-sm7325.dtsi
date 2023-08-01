@@ -246,3 +246,9 @@
 &pmr735a_temp_alarm {
 	status = "disabled";
 };
+
+&msm_gpu {
+	zap-shader {
+		memory-region = <&pil_gpu_micro_code_mem>;
+	};
+};
