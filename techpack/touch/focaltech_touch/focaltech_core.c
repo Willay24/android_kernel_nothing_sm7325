@@ -41,6 +41,9 @@
 #include <drm/drm_panel.h>
 #endif
 #include "focaltech_core.h"
+#ifdef FTS_NOTHING_TOUCHFEATURE
+#include "../../../techpack/touch/nothing/nothing_touch.h"
+#endif
 #include <linux/power_supply.h>
 
 /*****************************************************************************
