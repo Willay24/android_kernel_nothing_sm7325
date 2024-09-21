@@ -333,10 +333,9 @@ static const struct proc_ops fts_proc_fops = {
     .proc_write  = fts_debug_write,
 };
 #else
-static const struct file_operations fts_proc_fops = {
-    .owner  = THIS_MODULE,
-    .read   = fts_debug_read,
-    .write  = fts_debug_write,
+static const struct proc_ops fts_proc_fops = {
+	.proc_read = fts_debug_read,
+	.proc_write = fts_debug_write,
 };
 #endif
 #else
@@ -640,10 +639,10 @@ static const struct proc_ops fts_procta_fops = {
     .proc_read = fts_ta_read,
 };
 #else
-static const struct file_operations fts_procta_fops = {
-    .open = fts_ta_open,
-    .release = fts_ta_release,
-    .read = fts_ta_read,
+static const struct proc_ops fts_procta_fops = {
+	.proc_open = fts_ta_open,
+	.proc_release = fts_ta_release,
+	.proc_read = fts_ta_read,
 };
 #endif
 #endif
