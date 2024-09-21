@@ -108,7 +108,6 @@
 
 #define FTS_NOTHING_TOUCHFEATURE
 #define FTS_TOUCHSCREEN_FOD
-#include "../nothing/nothing_touch.h"
 
 #define EXPERT_ARRAY_SIZE                   3
 #define PANEL_ORIENTATION_DEGREE_0          0   /* normal portrait orientation */
