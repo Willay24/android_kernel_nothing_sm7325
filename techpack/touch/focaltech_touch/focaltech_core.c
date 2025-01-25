@@ -41,6 +41,7 @@
 #include <drm/drm_panel.h>
 #endif
 #include "focaltech_core.h"
+#include <linux/power_supply.h>
 
 /*****************************************************************************
 * Private constant and macro definitions using #define
@@ -1734,6 +1735,117 @@ static void fts_resume_work(struct work_struct *work)
     fts_ts_resume(ts_data->dev);
 }
 
+/* Supplies that report the plug state, see qti_battery_charger */
+static const char * const fts_charger_psy_names[] = { "usb", "wireless" };
+
+static bool fts_is_charger_psy(struct power_supply *psy)
+{
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(fts_charger_psy_names); i++) {
+        if (!strcmp(psy->desc->name, fts_charger_psy_names[i]))
+            return true;
+    }
+
+    return false;
+}
+
+/*
+ * Return 1 if any charger supply is online, 0 if none is, or a negative
+ * errno if no supply could be read (not registered yet, or not supported)
+ */
+static int fts_get_charging_status(void)
+{
+    struct power_supply *psy;
+    union power_supply_propval val;
+    int i;
+    int ret;
+    int readable = 0;
+    int online = 0;
+
+    for (i = 0; i < ARRAY_SIZE(fts_charger_psy_names); i++) {
+        psy = power_supply_get_by_name(fts_charger_psy_names[i]);
+        if (!psy)
+            continue;
+
+        ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val);
+        power_supply_put(psy);
+        if (ret < 0) {
+            FTS_ERROR("Couldn't get %s online status, rc=%d",
+                      fts_charger_psy_names[i], ret);
+            continue;
+        }
+
+        readable++;
+        if (val.intval)
+            online = 1;
+    }
+
+    return readable ? online : -ENODEV;
+}
+
+/*
+ * Write 1/0 to Touch IC 0x8B register depending on whether it is in charge state
+ */
+static void fts_power_supply_work(struct work_struct *work)
+{
+    int ret = 0;
+    struct fts_ts_data *ts_data = container_of(work, struct fts_ts_data,
+                                  power_supply_work);
+    int charger_status;
+
+#if defined(CONFIG_PM) && FTS_PATCH_COMERR_PM
+    if (ts_data->pm_suspend) {
+        FTS_ERROR("TP is in suspend mode, don't set usb status!");
+        return;
+    }
+#endif
+    pm_stay_awake(ts_data->dev);
+
+    charger_status = fts_get_charging_status();
+    if (charger_status < 0)
+        goto out;
+
+    if (charger_status != ts_data->charger_status) {
+        FTS_INFO("charger %s", charger_status ? "in" : "out");
+        ts_data->charger_status = charger_status;
+
+        /* resume applies the state if the TP is suspended */
+        if (ts_data->suspended)
+            goto out;
+
+        ret = fts_write_reg(FTS_REG_CHARGER_MODE_EN, charger_status);
+        if (ret < 0) {
+            FTS_ERROR("failed to set power supply status:%d", charger_status);
+            ts_data->charger_status = -1;
+        } else {
+            FTS_INFO("success to set power supply status:%d", charger_status);
+        }
+    }
+
+out:
+    pm_relax(ts_data->dev);
+}
+
+static int fts_power_supply_callback(struct notifier_block *nb,
+                                     unsigned long event, void *ptr)
+{
+    struct fts_ts_data *ts_data = container_of(nb, struct fts_ts_data,
+                                  power_supply_notifier);
+    struct power_supply *psy = ptr;
+
+    /*
+     * Reading a supply is a round trip to the PMIC, so ignore battery
+     * updates unless the state is still unknown
+     */
+    if (ts_data->charger_status >= 0 && !fts_is_charger_psy(psy))
+        return NOTIFY_DONE;
+
+    schedule_work(&ts_data->power_supply_work);
+
+    return NOTIFY_DONE;
+}
+
 #ifdef CONFIG_DRM_PANEL
 static struct drm_panel *active_panel;
 
@@ -2349,12 +2461,20 @@ static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
     if (ts_data->ts_workqueue) {
         INIT_WORK(&ts_data->resume_work, fts_resume_work);
         INIT_WORK(&ts_data->suspend_work, fts_suspend_work);
+        INIT_WORK(&ts_data->power_supply_work, fts_power_supply_work);
     }
 
 #if defined(CONFIG_PM) && FTS_PATCH_COMERR_PM
     init_completion(&ts_data->pm_completion);
     ts_data->pm_suspend = false;
 #endif
+
+    ts_data->charger_status = -1;
+    ts_data->power_supply_notifier.notifier_call = fts_power_supply_callback;
+    ret = power_supply_reg_notifier(&ts_data->power_supply_notifier);
+    if (ret)
+        FTS_ERROR("Failed to register power supply notifier, ret=%d", ret);
+    schedule_work(&ts_data->power_supply_work);
 
 #ifdef CONFIG_DRM_PANEL
     ts_data->drm_notifier.notifier_call = drm_notifier_callback;
@@ -2405,9 +2525,11 @@ static int fts_ts_remove_entry(struct fts_ts_data *ts_data)
     if (active_panel)
         drm_panel_notifier_unregister(active_panel, &ts_data->drm_notifier);
 #endif
+    power_supply_unreg_notifier(&ts_data->power_supply_notifier);
 
     cancel_work_sync(&fts_data->resume_work);
     cancel_work_sync(&fts_data->suspend_work);
+    cancel_work_sync(&fts_data->power_supply_work);
     fts_point_report_check_exit(ts_data);
     fts_release_apk_debug_channel(ts_data);
     fts_remove_sysfs(ts_data);
@@ -2552,6 +2674,10 @@ static int fts_ts_resume(struct device *dev)
         FTS_INFO("palm sensor OFF, switch to ON");
     }
 #endif
+
+    /* restore charger mode */
+    if (ts_data->charger_status >= 0)
+        fts_write_reg(FTS_REG_CHARGER_MODE_EN, ts_data->charger_status);
 
     if (ts_data->gesture_support) {
         fts_gesture_resume(ts_data);
