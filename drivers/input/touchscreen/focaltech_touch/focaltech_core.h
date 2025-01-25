@@ -213,7 +213,10 @@ struct fts_ts_data {
     bool power_disabled;
     bool glove_mode;
     bool cover_mode;
-    bool charger_mode;
+    bool charger_mode;      /* manual override from sysfs / nothing_touch */
+    int charger_status;     /* -1: unknown, 0: unplugged, 1: powered */
+    struct work_struct power_supply_work;
+    struct notifier_block power_supply_notifier;
     bool touch_analysis_support;
     bool prc_support;
     bool prc_mode;
@@ -354,6 +357,7 @@ void fts_tp_state_recovery(struct fts_ts_data *ts_data);
 int fts_ex_mode_init(struct fts_ts_data *ts_data);
 int fts_ex_mode_exit(struct fts_ts_data *ts_data);
 int fts_ex_mode_recovery(struct fts_ts_data *ts_data);
+int fts_charger_apply(struct fts_ts_data *ts_data);
 
 void fts_irq_disable(void);
 void fts_irq_enable(void);

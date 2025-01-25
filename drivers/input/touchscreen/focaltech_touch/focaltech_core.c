@@ -50,6 +50,7 @@
 #include <linux/earlysuspend.h>
 #define FTS_SUSPEND_LEVEL 1     /* Early-suspend level */
 #endif
+#include <linux/power_supply.h>
 #include "focaltech_core.h"
 #ifdef CONFIG_TOUCHSCREEN_NT_TOUCHFEATURE
 #include "../../../../techpack/touch/nothing/nothing_touch.h"
@@ -1814,7 +1815,7 @@ static void fts_nt_apply(struct fts_ts_data *ts_data)
     /* write disabled modes too, fts_ex_mode_recovery() only re-enables */
     if (fts_write_reg(FTS_REG_GLOVE_MODE_EN, ts_data->glove_mode) < 0)
         FTS_ERROR("nt: set glove mode %d fail", ts_data->glove_mode);
-    if (fts_write_reg(FTS_REG_CHARGER_MODE_EN, ts_data->charger_mode) < 0)
+    if (fts_charger_apply(ts_data) < 0)
         FTS_ERROR("nt: set charger mode %d fail", ts_data->charger_mode);
     if (fts_write_reg(FTS_REG_EDGE_MODE_EN, ts_data->edge_mode) < 0)
         FTS_ERROR("nt: set edge mode %d fail", ts_data->edge_mode);
@@ -1955,6 +1956,78 @@ static void fts_nt_register(struct fts_ts_data *ts_data)
         FTS_ERROR("nothing_touch register fail: %d", ret);
 }
 #endif /* CONFIG_TOUCHSCREEN_NT_TOUCHFEATURE */
+
+static int fts_get_supply_online(const char *name)
+{
+    struct power_supply *psy;
+    union power_supply_propval val = { 0 };
+    int ret;
+
+    psy = power_supply_get_by_name(name);
+    if (!psy)
+        return 0;
+
+    ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val);
+    power_supply_put(psy);
+
+    return !ret && val.intval;
+}
+
+static void fts_power_supply_work(struct work_struct *work)
+{
+    struct fts_ts_data *ts_data = container_of(work, struct fts_ts_data,
+                                  power_supply_work);
+    int status = fts_get_supply_online("usb") ||
+                 fts_get_supply_online("wireless");
+
+    mutex_lock(&ts_data->input_dev->mutex);
+    if (status != ts_data->charger_status) {
+        ts_data->charger_status = status;
+        FTS_INFO("charger %s", status ? "in" : "out");
+        /* otherwise resume or fw download applies the cached state */
+        if (!ts_data->fw_loading &&
+            (!ts_data->suspended || ts_data->gesture_support)) {
+            if (fts_charger_apply(ts_data) < 0)
+                FTS_ERROR("set charger state %d fail", status);
+        }
+    }
+    mutex_unlock(&ts_data->input_dev->mutex);
+}
+
+/* atomic notifier: only queue work here */
+static int fts_power_supply_callback(struct notifier_block *nb,
+                                     unsigned long event, void *ptr)
+{
+    struct fts_ts_data *ts_data = container_of(nb, struct fts_ts_data,
+                                  power_supply_notifier);
+    struct power_supply *psy = ptr;
+
+    if (event != PSY_EVENT_PROP_CHANGED ||
+        (strcmp(psy->desc->name, "usb") &&
+         strcmp(psy->desc->name, "wireless")))
+        return NOTIFY_DONE;
+
+    /* freezable: no SPI traffic while the system is suspended */
+    queue_work(system_freezable_wq, &ts_data->power_supply_work);
+    return NOTIFY_OK;
+}
+
+static void fts_power_supply_init(struct fts_ts_data *ts_data)
+{
+    ts_data->charger_status = -1;
+    INIT_WORK(&ts_data->power_supply_work, fts_power_supply_work);
+    ts_data->power_supply_notifier.notifier_call = fts_power_supply_callback;
+    if (power_supply_reg_notifier(&ts_data->power_supply_notifier))
+        FTS_ERROR("register power_supply notifier fail");
+    /* pick up a charger that was plugged in before probe */
+    queue_work(system_freezable_wq, &ts_data->power_supply_work);
+}
+
+static void fts_power_supply_exit(struct fts_ts_data *ts_data)
+{
+    power_supply_unreg_notifier(&ts_data->power_supply_notifier);
+    cancel_work_sync(&ts_data->power_supply_work);
+}
 
 static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
 {
@@ -2142,6 +2215,8 @@ static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
     fts_nt_register(ts_data);
 #endif
 
+    fts_power_supply_init(ts_data);
+
     FTS_FUNC_EXIT();
     return 0;
 
@@ -2180,6 +2255,7 @@ static int fts_ts_remove_entry(struct fts_ts_data *ts_data)
 #ifdef CONFIG_TOUCHSCREEN_NT_TOUCHFEATURE
     nothing_touch_unregister_interface(0, &fts_nt_intf);
 #endif
+    fts_power_supply_exit(ts_data);
     cancel_work_sync(&fts_data->resume_work);
     fts_point_report_check_exit(ts_data);
     fts_release_apk_debug_channel(ts_data);

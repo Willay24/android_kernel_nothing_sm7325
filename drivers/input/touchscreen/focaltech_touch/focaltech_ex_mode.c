@@ -278,24 +278,13 @@ static ssize_t fts_charger_mode_store(
     struct fts_ts_data *ts_data = dev_get_drvdata(dev);
 
     if (FTS_SYSFS_ECHO_ON(buf)) {
-        if (!ts_data->charger_mode) {
-            FTS_DEBUG("enter charger mode");
-            ret = fts_ex_mode_switch(MODE_CHARGER, ENABLE);
-            if (ret >= 0) {
-                ts_data->charger_mode = ENABLE;
-            }
-        }
+        ts_data->charger_mode = ENABLE;
     } else if (FTS_SYSFS_ECHO_OFF(buf)) {
-        if (ts_data->charger_mode) {
-            FTS_DEBUG("exit charger mode");
-            ret = fts_ex_mode_switch(MODE_CHARGER, DISABLE);
-            if (ret >= 0) {
-                ts_data->charger_mode = DISABLE;
-            }
-        }
+        ts_data->charger_mode = DISABLE;
     }
 
-    FTS_DEBUG("charger mode:%d", ts_data->glove_mode);
+    ret = fts_charger_apply(ts_data);
+    FTS_DEBUG("charger mode:%d ret:%d", ts_data->charger_mode, ret);
     return count;
 }
 
@@ -327,6 +316,13 @@ static struct attribute_group fts_touch_mode_group = {
     .attrs = fts_touch_mode_attrs,
 };
 
+/* 0x8B is on if a supply is online or userspace forces it */
+int fts_charger_apply(struct fts_ts_data *ts_data)
+{
+    return fts_ex_mode_switch(MODE_CHARGER, ts_data->charger_mode ||
+                              (ts_data->charger_status > 0));
+}
+
 int fts_ex_mode_recovery(struct fts_ts_data *ts_data)
 {
     if (ts_data->glove_mode) {
@@ -337,9 +333,7 @@ int fts_ex_mode_recovery(struct fts_ts_data *ts_data)
         fts_ex_mode_switch(MODE_COVER, ENABLE);
     }
 
-    if (ts_data->charger_mode) {
-        fts_ex_mode_switch(MODE_CHARGER, ENABLE);
-    }
+    fts_charger_apply(ts_data);
 
     if (ts_data->edge_mode) {
         fts_ex_mode_switch(MODE_EDGE, ts_data->edge_mode);
