@@ -718,6 +718,8 @@ static int fts_fw_download(const u8 *buf, u32 len, bool need_reset)
 err_fw_download:
     fts_irq_enable();
     upg->ts_data->fw_loading = 0;
+    if (!ret)
+        fts_charger_apply(upg->ts_data);
 
     return ret;
 }
