@@ -63,6 +63,13 @@
 #include <linux/dma-mapping.h>
 #include "focaltech_common.h"
 
+/* Use the Qualcomm panel event notifier when the kernel provides it */
+#if IS_ENABLED(CONFIG_QCOM_PANEL_EVENT_NOTIFIER) && defined(CONFIG_DRM_PANEL)
+#define FTS_PANEL_EVENT_NOTIFIER            1
+#else
+#define FTS_PANEL_EVENT_NOTIFIER            0
+#endif
+
 /*****************************************************************************
 * Private constant and macro definitions using #define
 *****************************************************************************/
@@ -251,7 +258,9 @@ struct fts_ts_data {
     struct pinctrl_state *pins_suspend;
     struct pinctrl_state *pins_release;
 #endif
-#if defined(CONFIG_FB) || defined(CONFIG_DRM)
+#if FTS_PANEL_EVENT_NOTIFIER
+    void *notifier_cookie;
+#elif defined(CONFIG_FB) || defined(CONFIG_DRM)
     struct notifier_block fb_notif;
 #elif defined(CONFIG_HAS_EARLYSUSPEND)
     struct early_suspend early_suspend;

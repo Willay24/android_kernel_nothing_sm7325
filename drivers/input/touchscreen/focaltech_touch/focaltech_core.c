@@ -52,6 +52,9 @@
 #endif
 #include "focaltech_core.h"
 #include "focaltech_nt.h"
+#if FTS_PANEL_EVENT_NOTIFIER
+#include <linux/soc/qcom/panel_event_notifier.h>
+#endif
 
 /*****************************************************************************
 * Private constant and macro definitions using #define
@@ -1587,7 +1590,75 @@ static void fts_resume_work(struct work_struct *work)
     fts_ts_resume(ts_data->dev);
 }
 
-#if defined(CONFIG_FB)
+#if defined(CONFIG_DRM) && defined(CONFIG_DRM_PANEL)
+static struct drm_panel *active_panel;
+
+static int drm_check_dt(struct device_node *np)
+{
+    int i = 0;
+    int count = 0;
+    struct device_node *node = NULL;
+    struct drm_panel *panel = NULL;
+
+    count = of_count_phandle_with_args(np, "panel", NULL);
+    if (count <= 0) {
+        FTS_ERROR("find drm_panel count(%d) fail", count);
+        return -ENODEV;
+    }
+
+    for (i = 0; i < count; i++) {
+        node = of_parse_phandle(np, "panel", i);
+        panel = of_drm_find_panel(node);
+        of_node_put(node);
+        if (!IS_ERR(panel)) {
+            FTS_INFO("find drm_panel successfully");
+            active_panel = panel;
+            return 0;
+        }
+    }
+
+    FTS_ERROR("no find drm_panel");
+    return -ENODEV;
+}
+#endif
+
+#if FTS_PANEL_EVENT_NOTIFIER
+static void fts_panel_event_callback(enum panel_event_notifier_tag tag,
+                                     struct panel_event_notification *notification,
+                                     void *client_data)
+{
+    struct fts_ts_data *ts_data = client_data;
+    bool early;
+
+    if (!notification) {
+        FTS_ERROR("notification is null");
+        return;
+    }
+
+    early = notification->notif_data.early_trigger;
+    FTS_INFO("panel event:%d, early:%d", notification->notif_type, early);
+
+    switch (notification->notif_type) {
+    case DRM_PANEL_EVENT_UNBLANK:
+        /* resume after the panel is on */
+        if (!early) {
+            ts_data->blank_up = 1;
+            queue_work(ts_data->ts_workqueue, &ts_data->resume_work);
+        }
+        break;
+    case DRM_PANEL_EVENT_BLANK:
+    case DRM_PANEL_EVENT_BLANK_LP:
+        /* suspend before the panel goes off */
+        if (early) {
+            cancel_work_sync(&ts_data->resume_work);
+            fts_ts_suspend(ts_data->dev);
+        }
+        break;
+    default:
+        break;
+    }
+}
+#elif defined(CONFIG_FB)
 static int fb_notifier_callback(struct notifier_block *self,
                                 unsigned long event, void *data)
 {
@@ -1633,36 +1704,6 @@ static int fb_notifier_callback(struct notifier_block *self,
 }
 #elif defined(CONFIG_DRM)
 #if defined(CONFIG_DRM_PANEL)
-static struct drm_panel *active_panel;
-
-static int drm_check_dt(struct device_node *np)
-{
-    int i = 0;
-    int count = 0;
-    struct device_node *node = NULL;
-    struct drm_panel *panel = NULL;
-
-    count = of_count_phandle_with_args(np, "panel", NULL);
-    if (count <= 0) {
-        FTS_ERROR("find drm_panel count(%d) fail", count);
-        return -ENODEV;
-    }
-
-    for (i = 0; i < count; i++) {
-        node = of_parse_phandle(np, "panel", i);
-        panel = of_drm_find_panel(node);
-        of_node_put(node);
-        if (!IS_ERR(panel)) {
-            FTS_INFO("find drm_panel successfully");
-            active_panel = panel;
-            return 0;
-        }
-    }
-
-    FTS_ERROR("no find drm_panel");
-    return -ENODEV;
-}
-
 static int drm_notifier_callback(struct notifier_block *self,
                                  unsigned long event, void *data)
 {
@@ -1935,7 +1976,20 @@ static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
     ts_data->pm_suspend = false;
 #endif
 
-#if defined(CONFIG_FB)
+#if FTS_PANEL_EVENT_NOTIFIER
+    if (active_panel) {
+        void *cookie;
+
+        cookie = panel_event_notifier_register(
+                     PANEL_EVENT_NOTIFICATION_PRIMARY,
+                     PANEL_EVENT_NOTIFIER_CLIENT_PRIMARY_TOUCH,
+                     active_panel, fts_panel_event_callback, ts_data);
+        if (IS_ERR_OR_NULL(cookie))
+            FTS_ERROR("panel event notifier register fail: %ld", PTR_ERR(cookie));
+        else
+            ts_data->notifier_cookie = cookie;
+    }
+#elif defined(CONFIG_FB)
     ts_data->fb_notif.notifier_call = fb_notifier_callback;
     ret = fb_register_client(&ts_data->fb_notif);
     if (ret) {
@@ -2002,6 +2056,10 @@ static int fts_ts_remove_entry(struct fts_ts_data *ts_data)
 {
     FTS_FUNC_ENTER();
 
+#if FTS_PANEL_EVENT_NOTIFIER
+    if (ts_data->notifier_cookie)
+        panel_event_notifier_unregister(ts_data->notifier_cookie);
+#endif
     cancel_work_sync(&fts_data->resume_work);
     fts_nt_exit(ts_data);
     fts_point_report_check_exit(ts_data);
@@ -2031,7 +2089,9 @@ static int fts_ts_remove_entry(struct fts_ts_data *ts_data)
     if (ts_data->ts_workqueue)
         destroy_workqueue(ts_data->ts_workqueue);
 
-#if defined(CONFIG_FB)
+#if FTS_PANEL_EVENT_NOTIFIER
+    /* unregistered at the start of remove */
+#elif defined(CONFIG_FB)
     if (fb_unregister_client(&ts_data->fb_notif))
         FTS_ERROR("[FB]Error occurred while unregistering fb_notifier.");
 #elif defined(CONFIG_DRM)
