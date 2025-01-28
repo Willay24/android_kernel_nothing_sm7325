@@ -39,18 +39,9 @@
 #include <linux/of_irq.h>
 #include <linux/notifier.h>
 #include <linux/power_supply.h>
-#if defined(CONFIG_FB)
-#include <linux/notifier.h>
-#include <linux/fb.h>
-#elif defined(CONFIG_DRM)
-#if defined(CONFIG_DRM_PANEL)
+#if defined(CONFIG_DRM)
 #include <drm/drm_panel.h>
-#else
-#include <linux/msm_drm_notify.h>
-#endif
-#elif defined(CONFIG_HAS_EARLYSUSPEND)
-#include <linux/earlysuspend.h>
-#define FTS_SUSPEND_LEVEL 1     /* Early-suspend level */
+#include <linux/soc/qcom/panel_event_notifier.h>
 #endif
 #include "focaltech_core.h"
 
@@ -68,9 +59,7 @@
 #define FTS_SPI_VTG_MAX_UV                  1800000
 #endif
 #if defined(CONFIG_DRM)
-#if defined(CONFIG_DRM_PANEL)
 #define DRM_CHK_MAX_COUNTS          30
-#endif
 #endif
 
 /*****************************************************************************
@@ -78,9 +67,10 @@
 *****************************************************************************/
 struct fts_ts_data *fts_data;
 #if defined(CONFIG_DRM)
-#if defined(CONFIG_DRM_PANEL)
 static int drm_check_count = 0;
-#endif
+static struct drm_panel *active_panel;
+static void fts_ts_panel_notifier_callback(enum panel_event_notifier_tag tag,
+        struct panel_event_notification *notification, void *client_data);
 #endif
 
 
@@ -1998,54 +1988,7 @@ static void fts_resume_work(struct work_struct *work)
     fts_ts_resume(ts_data->dev);
 }
 
-#if defined(CONFIG_FB)
-static int fb_notifier_callback(struct notifier_block *self,
-                                unsigned long event, void *data)
-{
-    struct fb_event *evdata = data;
-    int *blank = NULL;
-    struct fts_ts_data *ts_data = container_of(self, struct fts_ts_data,
-                                  fb_notif);
-
-    if (!evdata) {
-        FTS_ERROR("evdata is null");
-        return 0;
-    }
-
-    if (!(event == FB_EARLY_EVENT_BLANK || event == FB_EVENT_BLANK)) {
-        FTS_INFO("event(%lu) do not need process\n", event);
-        return 0;
-    }
-
-    blank = evdata->data;
-    FTS_INFO("FB event:%lu,blank:%d", event, *blank);
-    switch (*blank) {
-    case FB_BLANK_UNBLANK:
-        if (FB_EARLY_EVENT_BLANK == event) {
-            FTS_INFO("resume: event = %lu, not care\n", event);
-        } else if (FB_EVENT_BLANK == event) {
-            queue_work(fts_data->ts_workqueue, &fts_data->resume_work);
-        }
-        break;
-    case FB_BLANK_POWERDOWN:
-        if (FB_EARLY_EVENT_BLANK == event) {
-            cancel_work_sync(&fts_data->resume_work);
-            fts_ts_suspend(ts_data->dev);
-        } else if (FB_EVENT_BLANK == event) {
-            FTS_INFO("suspend: event = %lu, not care\n", event);
-        }
-        break;
-    default:
-        FTS_INFO("FB BLANK(%d) do not need process\n", *blank);
-        break;
-    }
-
-    return 0;
-}
-#elif defined(CONFIG_DRM)
-#if defined(CONFIG_DRM_PANEL)
-static struct drm_panel *active_panel;
-
+#if defined(CONFIG_DRM)
 static int drm_check_dt(struct device_node *np)
 {
     int i = 0;
@@ -2074,120 +2017,74 @@ static int drm_check_dt(struct device_node *np)
     return -ENODEV;
 }
 
-static int drm_notifier_callback(struct notifier_block *self,
-                                 unsigned long event, void *data)
+static void fts_suspend_work(struct work_struct *work)
 {
-    struct drm_panel_notifier *evdata = data;
-    int *blank = NULL;
-    struct fts_ts_data *ts_data = container_of(self, struct fts_ts_data,
-                                  fb_notif);
-    if (!evdata) {
-        FTS_ERROR("evdata is null");
-        return 0;
-    }
+    struct fts_ts_data *ts_data = container_of(work, struct fts_ts_data,
+                                  suspend_work);
 
-    if (!((event == DRM_PANEL_EARLY_EVENT_BLANK )
-          || (event == DRM_PANEL_EVENT_BLANK))) {
-        FTS_INFO("event(%lu) do not need process\n", event);
-        return 0;
-    }
-
-    blank = evdata->data;
-    FTS_INFO("DRM event:%lu,blank:%d", event, *blank);
-    switch (*blank) {
-    case DRM_PANEL_BLANK_UNBLANK:
-        if (DRM_PANEL_EARLY_EVENT_BLANK == event) {
-            FTS_INFO("resume: event = %lu, not care\n", event);
-        } else if (DRM_PANEL_EVENT_BLANK == event) {
-            ts_data->blank_up = 1;
-            queue_work(fts_data->ts_workqueue, &fts_data->resume_work);
-        }
-        break;
-    case DRM_PANEL_BLANK_POWERDOWN:
-        if (DRM_PANEL_EARLY_EVENT_BLANK == event) {
-            cancel_work_sync(&fts_data->resume_work);
-            fts_ts_suspend(ts_data->dev);
-        } else if (DRM_PANEL_EVENT_BLANK == event) {
-            FTS_INFO("suspend: event = %lu, not care\n", event);
-        }
-        break;
-    case DRM_PANEL_BLANK_LP:
-        if (DRM_PANEL_EARLY_EVENT_BLANK == event) {
-            cancel_work_sync(&fts_data->resume_work);
-            fts_ts_suspend(ts_data->dev);
-        } else if (DRM_PANEL_EVENT_BLANK == event) {
-            FTS_INFO("suspend: event = %lu, not care\n", event);
-        }
-        break;
-    default:
-        FTS_INFO("DRM BLANK(%d) do not need process\n", *blank);
-        break;
-    }
-
-    return 0;
-}
-#else
-static int drm_notifier_callback(struct notifier_block *self,
-                                 unsigned long event, void *data)
-{
-    struct drm_panel_notifier *evdata = data;
-    int *blank = NULL;
-    struct fts_ts_data *ts_data = container_of(self, struct fts_ts_data,
-                                  fb_notif);
-
-    if (!evdata) {
-        FTS_ERROR("evdata is null");
-        return 0;
-    }
-
-    if (!((event == MSM_DRM_EARLY_EVENT_BLANK )
-          || (event == MSM_DRM_EVENT_BLANK))) {
-        FTS_INFO("event(%lu) do not need process\n", event);
-        return 0;
-    }
-
-    blank = evdata->data;
-    FTS_INFO("DRM event:%lu,blank:%d", event, *blank);
-    switch (*blank) {
-    case MSM_DRM_BLANK_UNBLANK:
-        if (MSM_DRM_EARLY_EVENT_BLANK == event) {
-            FTS_INFO("resume: event = %lu, not care\n", event);
-        } else if (MSM_DRM_EVENT_BLANK == event) {
-            queue_work(fts_data->ts_workqueue, &fts_data->resume_work);
-        }
-        break;
-    case MSM_DRM_BLANK_POWERDOWN:
-        if (MSM_DRM_EARLY_EVENT_BLANK == event) {
-            cancel_work_sync(&fts_data->resume_work);
-            fts_ts_suspend(ts_data->dev);
-        } else if (MSM_DRM_EVENT_BLANK == event) {
-            FTS_INFO("suspend: event = %lu, not care\n", event);
-        }
-        break;
-    default:
-        FTS_INFO("DRM BLANK(%d) do not need process\n", *blank);
-        break;
-    }
-
-    return 0;
-}
-#endif
-#elif defined(CONFIG_HAS_EARLYSUSPEND)
-static void fts_ts_early_suspend(struct early_suspend *handler)
-{
-    struct fts_ts_data *ts_data = container_of(handler, struct fts_ts_data,
-                                  early_suspend);
-
-    cancel_work_sync(&fts_data->resume_work);
     fts_ts_suspend(ts_data->dev);
 }
 
-static void fts_ts_late_resume(struct early_suspend *handler)
+static void fts_ts_panel_notifier_callback(enum panel_event_notifier_tag tag,
+        struct panel_event_notification *notification, void *client_data)
 {
-    struct fts_ts_data *ts_data = container_of(handler, struct fts_ts_data,
-                                  early_suspend);
+    struct fts_ts_data *ts_data = client_data;
 
-    queue_work(fts_data->ts_workqueue, &fts_data->resume_work);
+    if (!notification) {
+        FTS_ERROR("Invalid notification");
+        return;
+    }
+
+    FTS_DEBUG("Notification type:%d, early_trigger:%d",
+              notification->notif_type,
+              notification->notif_data.early_trigger);
+
+    switch (notification->notif_type) {
+    case DRM_PANEL_EVENT_UNBLANK:
+        flush_workqueue(ts_data->ts_workqueue);
+        ts_data->blank_up = 1;
+        queue_work(ts_data->ts_workqueue, &ts_data->resume_work);
+        break;
+    case DRM_PANEL_EVENT_BLANK:
+    case DRM_PANEL_EVENT_BLANK_LP:
+        flush_workqueue(ts_data->ts_workqueue);
+        queue_work(ts_data->ts_workqueue, &ts_data->suspend_work);
+        break;
+    default:
+        FTS_DEBUG("notification serviced :%d", notification->notif_type);
+        break;
+    }
+}
+
+static void fts_ts_register_for_panel_events(struct device_node *dp,
+        struct fts_ts_data *ts_data)
+{
+    const char *touch_type;
+    void *cookie = NULL;
+
+    /* "focaltech,touch-type" is optional; if present it must be "primary" */
+    if (!of_property_read_string(dp, "focaltech,touch-type", &touch_type) &&
+        strcmp(touch_type, "primary")) {
+        FTS_ERROR("Invalid touch type");
+        return;
+    }
+
+    if (!active_panel) {
+        FTS_ERROR("no active panel, can't register for panel events");
+        return;
+    }
+
+    cookie = panel_event_notifier_register(
+                 PANEL_EVENT_NOTIFICATION_PRIMARY,
+                 PANEL_EVENT_NOTIFIER_CLIENT_PRIMARY_TOUCH,
+                 active_panel, &fts_ts_panel_notifier_callback, ts_data);
+    if (!cookie) {
+        FTS_ERROR("Failed to register for panel events");
+        return;
+    }
+
+    FTS_DEBUG("registered for panel notifications panel: %p", active_panel);
+    ts_data->notifier_cookie = cookie;
 }
 #endif
 
@@ -2210,7 +2107,6 @@ static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
             FTS_ERROR("device-tree parse fail");
 
 #if defined(CONFIG_DRM)
-#if defined(CONFIG_DRM_PANEL)
         ret = drm_check_dt(ts_data->dev->of_node);
         if (ret) {
             if (drm_check_count++ < DRM_CHK_MAX_COUNTS) {
@@ -2219,7 +2115,6 @@ static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
             }
             FTS_ERROR("parse drm-panel fail, do not retry again");
         }
-#endif
 #endif
     } else {
         if (ts_data->dev->platform_data) {
@@ -2346,6 +2241,9 @@ static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
 
     if (ts_data->ts_workqueue) {
         INIT_WORK(&ts_data->resume_work, fts_resume_work);
+#if defined(CONFIG_DRM)
+        INIT_WORK(&ts_data->suspend_work, fts_suspend_work);
+#endif
     }
 
 #if defined(CONFIG_PM) && FTS_PATCH_COMERR_PM
@@ -2353,31 +2251,8 @@ static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
     ts_data->pm_suspend = false;
 #endif
 
-#if defined(CONFIG_FB)
-    ts_data->fb_notif.notifier_call = fb_notifier_callback;
-    ret = fb_register_client(&ts_data->fb_notif);
-    if (ret) {
-        FTS_ERROR("[FB]Unable to register fb_notifier: %d", ret);
-    }
-#elif defined(CONFIG_DRM)
-    ts_data->fb_notif.notifier_call = drm_notifier_callback;
-#if defined(CONFIG_DRM_PANEL)
-    if (active_panel) {
-        ret = drm_panel_notifier_register(active_panel, &ts_data->fb_notif);
-        if (ret)
-            FTS_ERROR("[DRM]drm_panel_notifier_register fail: %d\n", ret);
-    }
-#else
-    ret = msm_drm_register_client(&ts_data->fb_notif);
-    if (ret) {
-        FTS_ERROR("[DRM]Unable to register fb_notifier: %d\n", ret);
-    }
-#endif
-#elif defined(CONFIG_HAS_EARLYSUSPEND)
-    ts_data->early_suspend.level = EARLY_SUSPEND_LEVEL_BLANK_SCREEN + FTS_SUSPEND_LEVEL;
-    ts_data->early_suspend.suspend = fts_ts_early_suspend;
-    ts_data->early_suspend.resume = fts_ts_late_resume;
-    register_early_suspend(&ts_data->early_suspend);
+#if defined(CONFIG_DRM)
+    fts_ts_register_for_panel_events(ts_data->dev->of_node, ts_data);
 #endif
 
     FTS_FUNC_EXIT();
@@ -2415,6 +2290,11 @@ static int fts_ts_remove_entry(struct fts_ts_data *ts_data)
 {
     FTS_FUNC_ENTER();
 
+#if defined(CONFIG_DRM)
+    if (active_panel && ts_data->notifier_cookie)
+        panel_event_notifier_unregister(ts_data->notifier_cookie);
+    cancel_work_sync(&fts_data->suspend_work);
+#endif
     cancel_work_sync(&fts_data->resume_work);
     fts_point_report_check_exit(ts_data);
     fts_release_apk_debug_channel(ts_data);
@@ -2447,21 +2327,6 @@ static int fts_ts_remove_entry(struct fts_ts_data *ts_data)
 
     if (ts_data->ts_workqueue)
         destroy_workqueue(ts_data->ts_workqueue);
-
-#if defined(CONFIG_FB)
-    if (fb_unregister_client(&ts_data->fb_notif))
-        FTS_ERROR("[FB]Error occurred while unregistering fb_notifier.");
-#elif defined(CONFIG_DRM)
-#if defined(CONFIG_DRM_PANEL)
-    if (active_panel)
-        drm_panel_notifier_unregister(active_panel, &ts_data->fb_notif);
-#else
-    if (msm_drm_unregister_client(&ts_data->fb_notif))
-        FTS_ERROR("[DRM]Error occurred while unregistering fb_notifier.\n");
-#endif
-#elif defined(CONFIG_HAS_EARLYSUSPEND)
-    unregister_early_suspend(&ts_data->early_suspend);
-#endif
 
     if (gpio_is_valid(ts_data->pdata->reset_gpio))
         gpio_free(ts_data->pdata->reset_gpio);
