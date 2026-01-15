@@ -63,6 +63,17 @@
 #include <linux/dma-mapping.h>
 #include "focaltech_common.h"
 
+#if IS_ENABLED(CONFIG_TOUCHSCREEN_NOTHING_TOUCHFEATURE)
+#include "../nothing/nothing_touch.h"
+#define FTS_NOTHING_TOUCHFEATURE
+#define EXPERT_ARRAY_SIZE 3
+
+#define PANEL_ORIENTATION_DEGREE_0      0
+#define PANEL_ORIENTATION_DEGREE_90     1
+#define PANEL_ORIENTATION_DEGREE_180    2
+#define PANEL_ORIENTATION_DEGREE_270    3
+#endif
+
 /*****************************************************************************
 * Private constant and macro definitions using #define
 *****************************************************************************/
@@ -223,6 +234,20 @@ struct fts_ts_data {
     u8 gesture_bmode;       /*gesture buffer mode*/
     u8 fod_gesture_id;
     u8 blank_up;
+#ifdef FTS_NOTHING_TOUCHFEATURE
+    int gesture_status;     /* bit0: doubletap, bit1: AOD/single tap */
+    u8 gesture_cmd;         /* value written to gesture ctrl reg (0xD1) */
+    bool gesture_cmd_delay; /* gesture change requested while suspended */
+    int palm_sensor_switch;
+    bool gamemode_enabled;
+    bool is_expert_mode;
+    u8 lockdown_info[8];
+    struct mutex cmd_update_mutex;
+    /* charger notifier */
+    int charger_status;
+    struct work_struct power_supply_work;
+    struct notifier_block power_supply_notifier;
+#endif
 
     u8 pen_etype;
     struct pen_event pevent;
@@ -256,6 +281,7 @@ struct fts_ts_data {
 #elif defined(CONFIG_HAS_EARLYSUSPEND)
     struct early_suspend early_suspend;
 #endif
+    int single_tap_pressed;
 };
 
 enum _FTS_BUS_TYPE {
