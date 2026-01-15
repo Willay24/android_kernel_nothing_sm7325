@@ -546,6 +546,8 @@ struct sde_connector {
 #ifdef CONFIG_NOTHING
 	bool fingerlayer_dirty;
 	u32 finger_flag;
+	struct work_struct set_brightness_work;
+	struct mutex bl_apply_lock;
 #endif
 
 	u32 hdr_eotf;
@@ -1121,5 +1123,13 @@ int sde_connector_get_panel_vfp(struct drm_connector *connector,
  * @connector: Pointer to DRM connector object
  */
 int sde_connector_esd_status(struct drm_connector *connector);
+
+#ifdef CONFIG_NOTHING
+ssize_t nt_tx_cmd(struct sde_connector *c_conn, const char *buf, size_t count);
+ssize_t nt_rx_cmd(struct sde_connector *c_conn, const char *buf, size_t count);
+
+int set_refresh_rate(struct sde_connector *sde_conn, int index);
+int get_refresh_rate(struct sde_connector *sde_conn);
+#endif
 
 #endif /* _SDE_CONNECTOR_H_ */
