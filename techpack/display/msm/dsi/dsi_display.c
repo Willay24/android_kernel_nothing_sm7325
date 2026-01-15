@@ -23,6 +23,9 @@
 #include "dsi_parser.h"
 #include <video/mipi_display.h>
 
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
+
 #ifdef CONFIG_DRM_SDE_EXPO
 #include "sde_expo_dim_layer.h"
 #endif
@@ -47,6 +50,7 @@ struct dsi_display *primary_display;
 u8 dbgfs_tx_cmd_buf[SZ_4K];
 static char dsi_display_primary[MAX_CMDLINE_PARAM_LEN];
 static char dsi_display_secondary[MAX_CMDLINE_PARAM_LEN];
+static char nt2_panel_id[8];
 static struct dsi_display_boot_param boot_displays[MAX_DSI_ACTIVE_DISPLAY] = {
 	{.boot_param = dsi_display_primary},
 	{.boot_param = dsi_display_secondary},
@@ -6160,6 +6164,24 @@ static void dsi_display_firmware_display(const struct firmware *fw,
 	DSI_DEBUG("success\n");
 }
 
+static int panel_id_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "%s\n", nt2_panel_id);
+	return 0;
+}
+
+static int panel_id_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, panel_id_show, inode->i_private);
+}
+
+static const struct proc_ops panel_id_fops = {
+	.proc_open = panel_id_open,
+	.proc_read = seq_read,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release,
+};
+
 int dsi_display_dev_probe(struct platform_device *pdev)
 {
 	struct dsi_display *display = NULL;
@@ -6233,6 +6255,9 @@ int dsi_display_dev_probe(struct platform_device *pdev)
 	display->boot_disp = boot_disp;
 
 	dsi_display_parse_cmdline_topology(display, index);
+
+	if (!strcmp(display->display_type, "primary"))
+		proc_create("panel_id", 0444, NULL, &panel_id_fops);
 
 	platform_set_drvdata(pdev, display);
 
@@ -8971,3 +8996,6 @@ module_param_string(dsi_display1, dsi_display_secondary, MAX_CMDLINE_PARAM_LEN,
 								0600);
 MODULE_PARM_DESC(dsi_display1,
 	"msm_drm.dsi_display1=<display node>:<configX> where <display node> is 'secondary dsi display node name' and <configX> where x represents index in the topology list");
+module_param_string(panel_id, nt2_panel_id, 8, 0600);
+MODULE_PARM_DESC(panel_id,
+	"msm_drm.panel_id=<ID1><ID2><ID3>");
