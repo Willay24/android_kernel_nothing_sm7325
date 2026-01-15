@@ -45,8 +45,10 @@ struct dsi_panel *nt_panel;
 #define DEFAULT_PANEL_PREFILL_LINES	25
 #define HIGH_REFRESH_RATE_THRESHOLD_TIME_US	500
 #define MIN_PREFILL_LINES      40
+#ifdef CONFIG_NOTHING
 #define WAITING_FOR_TE_MAX_TIMES		17
 #define BACKLIGHT_HBM_LEVEL		4094
+#endif
 
 static void dsi_dce_prepare_pps_header(char *buf, u32 pps_delay_ms)
 {
@@ -380,8 +382,11 @@ static int dsi_panel_power_off(struct dsi_panel *panel)
 	if (gpio_is_valid(panel->reset_config.disp_en_gpio))
 		gpio_set_value(panel->reset_config.disp_en_gpio, 0);
 
-	if(!strcmp("rm692e5 amoled fhd+ 120hz cmd mode dsi visionox panel", panel->name))
+#ifdef CONFIG_NOTHING
+	if (!strcmp("rm692e5 amoled fhd+ 120hz cmd mode dsi visionox panel",
+			panel->name))
 		mdelay(2);
+#endif
 
 	if (gpio_is_valid(panel->reset_config.lcd_mode_sel_gpio))
 		gpio_set_value(panel->reset_config.lcd_mode_sel_gpio, 0);
@@ -793,7 +798,9 @@ int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 		return 0;
 	}
 
+#ifndef CONFIG_NOTHING
 	DSI_DEBUG("backlight type:%d lvl:%d\n", bl->type, bl_lvl);
+#endif
 	switch (bl->type) {
 	case DSI_BACKLIGHT_WLED:
 		rc = backlight_device_set_brightness(bl->raw_bd, bl_lvl);
@@ -4026,7 +4033,11 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 		goto error;
 	}
 
+#ifdef CONFIG_NOTHING
 	panel->power_mode = SDE_MODE_DPMS_ON;
+#else
+	panel->power_mode = SDE_MODE_DPMS_OFF;
+#endif
 	panel->doze_status = DSI_DOZE_OFF;
 	drm_panel_init(&panel->drm_panel);
 	panel->drm_panel.dev = &panel->mipi_device.dev;
