@@ -546,6 +546,7 @@ struct sde_connector {
 #ifdef CONFIG_NOTHING
 	bool fingerlayer_dirty;
 	u32 finger_flag;
+	struct work_struct set_brightness_work;
 #endif
 
 	u32 hdr_eotf;

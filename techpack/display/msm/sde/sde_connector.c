@@ -100,7 +100,7 @@ static inline struct sde_kms *_sde_connector_get_kms(struct drm_connector *conn)
 	return to_sde_kms(priv->kms);
 }
 
-static int sde_backlight_device_update_status(struct backlight_device *bd)
+static int _sde_backlight_device_apply_status(struct backlight_device *bd)
 {
 	int brightness;
 	struct dsi_display *dsi_display = NULL;
@@ -200,6 +200,32 @@ done:
 	sde_vm_unlock(sde_kms);
 
 	return rc;
+}
+
+#ifdef CONFIG_NOTHING
+static void _sde_connector_set_brightness_work(struct work_struct *work)
+{
+	struct sde_connector *c_conn = container_of(work,
+			struct sde_connector, set_brightness_work);
+
+	if (!c_conn->bl_device)
+		return;
+
+	_sde_backlight_device_apply_status(c_conn->bl_device);
+}
+#endif
+
+static int sde_backlight_device_update_status(struct backlight_device *bd)
+{
+#ifdef CONFIG_NOTHING
+	struct sde_connector *c_conn = bl_get_data(bd);
+
+	if (c_conn && c_conn->connector_type == DRM_MODE_CONNECTOR_DSI) {
+		schedule_work(&c_conn->set_brightness_work);
+		return 0;
+	}
+#endif
+	return _sde_backlight_device_apply_status(bd);
 }
 
 static int sde_backlight_device_get_brightness(struct backlight_device *bd)
@@ -937,11 +963,17 @@ static int _sde_connector_update_finger_hbm_status(
 			c_conn->last_panel_power_mode = SDE_MODE_DPMS_ON;
 		}
 		if (c_conn->bl_device)
-			sde_backlight_device_update_status(c_conn->bl_device);
+			_sde_backlight_device_apply_status(c_conn->bl_device);
+		if (!is_aosp && c_conn->encoder)
+			sde_encoder_wait_for_event(c_conn->encoder,
+					MSM_ENC_VBLANK);
 	} else {
 		SDE_DEBUG("close hbm\n");
 		if (c_conn->bl_device)
-			sde_backlight_device_update_status(c_conn->bl_device);
+			_sde_backlight_device_apply_status(c_conn->bl_device);
+		if (!is_aosp && c_conn->encoder)
+			sde_encoder_wait_for_event(c_conn->encoder,
+					MSM_ENC_VBLANK);
 		if ((c_conn->lp_mode == SDE_MODE_DPMS_LP1) ||
 			(c_conn->lp_mode == SDE_MODE_DPMS_LP2)) {
 			mutex_lock(&c_conn->lock);
@@ -1256,6 +1288,9 @@ void sde_connector_destroy(struct drm_connector *connector)
 	if (c_conn->blob_ext_hdr)
 		drm_property_blob_put(c_conn->blob_ext_hdr);
 
+#ifdef CONFIG_NOTHING
+	cancel_work_sync(&c_conn->set_brightness_work);
+#endif
 	if (c_conn->cdev)
 		backlight_cdev_unregister(c_conn->cdev);
 	if (c_conn->bl_device)
@@ -3903,6 +3938,10 @@ struct drm_connector *sde_connector_init(struct drm_device *dev,
 
 	c_conn->panel = panel;
 	c_conn->connector_type = connector_type;
+#ifdef CONFIG_NOTHING
+	INIT_WORK(&c_conn->set_brightness_work,
+			_sde_connector_set_brightness_work);
+#endif
 	c_conn->encoder = encoder;
 	c_conn->display = display;
 
