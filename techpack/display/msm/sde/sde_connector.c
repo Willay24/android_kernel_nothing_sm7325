@@ -23,6 +23,7 @@
 #include <drm/drm_probe_helper.h>
 
 #include "sde_trace.h"
+#include <linux/soc/qcom/nt_display_notifier.h>
 
 #define BL_NODE_NAME_SIZE 32
 #define HDR10_PLUS_VSIF_TYPE_CODE      0x81
@@ -893,6 +894,8 @@ static int _sde_connector_update_finger_hbm_status(
 	bl = &display->panel->bl_config;
 
 	if (display->panel->power_mode == SDE_MODE_DPMS_OFF) {
+		if (finger_hbm_flag)
+			nt_display_update_lcm_state_to_fingerprint(0);
 		finger_hbm_flag = 0;
 		return 0;
 	}
@@ -955,6 +958,8 @@ static int _sde_connector_update_finger_hbm_status(
 		dsi_panel_set_fod_ui(display->panel, finger_hbm_flag);
 	else
 		c_conn->fingerlayer_dirty = false;
+
+	nt_display_update_lcm_state_to_fingerprint(finger_hbm_flag);
 
 	return 0;
 }
