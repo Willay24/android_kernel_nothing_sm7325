@@ -1302,6 +1302,19 @@ config SCHED_CASS
 	  their lowest P-state necessary to satisfy the overall load at any
 	  given moment.
 
+config SCHED_BORE
+	bool "Burst-Oriented Response Enhancer"
+	default y
+	help
+	  Modifies the EEVDF scheduler to measure each task's burst time
+	  (runtime since it last slept or yielded) and lower the weight of
+	  bursty tasks, so that interactive tasks stay responsive under
+	  heavy background load.
+
+	  Can be toggled at runtime with the kernel.sched_bore sysctl.
+
+	  If unsure, say Y here.
+
 config SCHED_AUTOGROUP
 	bool "Automatic process group scheduling"
 	select CGROUPS
