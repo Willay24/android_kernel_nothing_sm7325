@@ -8,6 +8,7 @@
 #define PELT_SEGMENT_NS		(1<<20)
 #define PELT_SEGMENT_MASK	(PELT_SEGMENT_NS-1)
 
+u64 cpufreq_pelt_decay(u64 val, u64 delta_ns);
 int __update_load_avg_blocked_se(u64 now, struct sched_entity *se);
 int __update_load_avg_se(u64 now, struct cfs_rq *cfs_rq, struct sched_entity *se);
 int __update_load_avg_cfs_rq(u64 now, struct cfs_rq *cfs_rq);
