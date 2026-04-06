@@ -798,9 +798,9 @@
 
 			gpu-cdev_1 {
 				trip = <&quiet_cx_trip>;
-				/* throttle to 315000000Hz */
-				cooling-device = <&msm_gpu THERMAL_MAX_LIMIT
-						THERMAL_MAX_LIMIT>;
+				/* throttle to 450000000Hz */
+				cooling-device = <&msm_gpu (THERMAL_MAX_LIMIT-1)
+						(THERMAL_MAX_LIMIT-1)>;
 			};
 
 			cdsp-cdev {

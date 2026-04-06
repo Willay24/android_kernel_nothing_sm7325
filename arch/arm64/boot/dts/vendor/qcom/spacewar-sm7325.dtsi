@@ -3,6 +3,7 @@
 #include "camera/spacewar-sm7325-camera-sensor.dtsi"
 #include "spacewar-pinctrl.dtsi"
 #include "spacewar-audio-overlay.dtsi"
+#include "spacewar-gpu.dtsi"
 
 &qupv3_se9_i2c {
 	status = "okay";
