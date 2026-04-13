@@ -205,7 +205,7 @@ void wcnss_prealloc_check_memory_leak(void)
 		}
 
 		pr_err("Size: %zu, addr: %pK, backtrace:\n",
-		       wcnss_allocs[i].size, wcnss_allocs[i].ptr);
+			wcnss_allocs[i].size, wcnss_allocs[i].ptr);
 		trace = &wcnss_allocs[i].trace;
 		stack_trace_print(trace->entries, trace->nr_entries, 1);
 	}
