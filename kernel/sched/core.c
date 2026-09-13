@@ -33,6 +33,10 @@
 #undef CREATE_TRACE_POINTS
 #include <trace/hooks/sched.h>
 
+#ifdef CONFIG_SCHED_BORE
+#include <linux/sched/bore.h>
+#endif /* CONFIG_SCHED_BORE */
+
 /*
  * Export tracepoints that act as a bare tracehook (ie: have no trace event
  * associated with them) to allow external modules to probe them.
@@ -1175,17 +1179,25 @@ int tg_nop(struct task_group *tg, void *data)
 }
 #endif
 
-static void set_load_weight(struct task_struct *p, bool update_load)
+void set_load_weight(struct task_struct *p, bool update_load)
 {
+#ifdef CONFIG_SCHED_BORE
+	int prio = effective_prio_bore(p);
+#else /* !CONFIG_SCHED_BORE */
 	int prio = p->static_prio - MAX_RT_PRIO;
+#endif /* CONFIG_SCHED_BORE */
 	struct load_weight lw;
 
 	if (task_has_idle_policy(p)) {
 		lw.weight = scale_load(WEIGHT_IDLEPRIO);
 		lw.inv_weight = WMULT_IDLEPRIO;
 	} else {
+#ifdef CONFIG_SCHED_BORE
+		load_weight_of_prio_bore(prio, &lw);
+#else /* !CONFIG_SCHED_BORE */
 		lw.weight = scale_load(sched_prio_to_weight[prio]);
 		lw.inv_weight = sched_prio_to_wmult[prio];
+#endif /* CONFIG_SCHED_BORE */
 	}
 
 	/*
@@ -6719,10 +6731,18 @@ void rt_mutex_setprio(struct task_struct *p, struct task_struct *pi_task)
 			p->rt.timeout = 0;
 		else if (!task_has_idle_policy(p)) {
 			int idx = prio - MAX_RT_PRIO;
-			struct load_weight lw = {
-				.weight     = scale_load(sched_prio_to_weight[idx]),
-				.inv_weight = sched_prio_to_wmult[idx],
-			};
+			struct load_weight lw;
+
+#ifdef CONFIG_SCHED_BORE
+			/* idx may be PI boosted; add the burst penalty on top */
+			if (static_branch_likely(&sched_bore_key))
+				idx = min_t(int, idx + bore_score(p),
+					    effective_prio_bore(p));
+			load_weight_of_prio_bore(idx, &lw);
+#else /* !CONFIG_SCHED_BORE */
+			lw.weight = scale_load(sched_prio_to_weight[idx]);
+			lw.inv_weight = sched_prio_to_wmult[idx];
+#endif /* CONFIG_SCHED_BORE */
 
 			reweight_task(p, &lw);
 		}
@@ -9241,6 +9261,10 @@ void __init sched_init(void)
 #ifdef CONFIG_SMP
 	BUG_ON(&dl_sched_class < &stop_sched_class);
 #endif
+
+#ifdef CONFIG_SCHED_BORE
+	sched_init_bore();
+#endif /* CONFIG_SCHED_BORE */
 
 	wait_bit_init();
 
