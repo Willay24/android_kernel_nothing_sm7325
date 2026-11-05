@@ -262,6 +262,25 @@ static void apr_modem_down(unsigned long opcode)
 
 static void apr_modem_up(void)
 {
+	int j, k;
+
+	if (apr_reset_workqueue)
+		flush_workqueue(apr_reset_workqueue);
+
+	for (j = 0; j < APR_CLIENT_MAX; j++) {
+		for (k = 0; k < APR_SVC_MAX; k++) {
+			struct apr_svc *svc = &client[APR_DEST_MODEM][j].svc[k];
+
+			mutex_lock(&svc->m_lock);
+			if (svc->need_reset) {
+				pr_info("%s: Clearing stale need_reset for modem client %d svc %d\n",
+					__func__, j, k);
+				svc->need_reset = 0x0;
+			}
+			mutex_unlock(&svc->m_lock);
+		}
+	}
+
 	if (apr_cmpxchg_modem_state(APR_SUBSYS_DOWN, APR_SUBSYS_UP) ==
 							APR_SUBSYS_DOWN)
 		wake_up(&modem_wait);
@@ -314,8 +333,28 @@ static void apr_add_child_devices(struct work_struct *work)
 
 static void apr_adsp_up(void)
 {
+	int j, k;
+
 	pr_info("%s: Q6 is Up\n", __func__);
 	place_marker("M - ADSP Ready");
+
+	if (apr_reset_workqueue)
+		flush_workqueue(apr_reset_workqueue);
+
+	for (j = 0; j < APR_CLIENT_MAX; j++) {
+		for (k = 0; k < APR_SVC_MAX; k++) {
+			struct apr_svc *svc = &client[APR_DEST_QDSP6][j].svc[k];
+
+			mutex_lock(&svc->m_lock);
+			if (svc->need_reset) {
+				pr_info("%s: Clearing stale need_reset for client %d svc %d (svc_cnt=%u)\n",
+					__func__, j, k, svc->svc_cnt);
+				svc->need_reset = 0x0;
+			}
+			mutex_unlock(&svc->m_lock);
+		}
+	}
+
 	apr_set_q6_state(APR_SUBSYS_LOADED);
 
 	spin_lock(&apr_priv->apr_lock);
@@ -962,6 +1001,7 @@ int apr_deregister(void *handle)
 	if (!svc->svc_cnt) {
 		pr_err("%s: svc already deregistered. svc = %pK\n",
 			__func__, svc);
+		svc->need_reset = 0x0;
 		mutex_unlock(&svc->m_lock);
 		return -EINVAL;
 	}
@@ -975,7 +1015,8 @@ int apr_deregister(void *handle)
 			svc->port_cnt--;
 		svc->svc_cnt--;
 		if (!svc->svc_cnt) {
-			client[dest_id][client_id].svc_cnt--;
+			if (client[dest_id][client_id].svc_cnt)
+				client[dest_id][client_id].svc_cnt--;
 			pr_debug("%s: service is reset %pK\n", __func__, svc);
 		}
 	}
@@ -987,6 +1028,9 @@ int apr_deregister(void *handle)
 		svc->dest_id = 0;
 		svc->client_id = 0;
 		svc->need_reset = 0x0;
+		svc->port_cnt = 0;
+		memset(svc->port_fn, 0, sizeof(svc->port_fn));
+		memset(svc->port_priv, 0, sizeof(svc->port_priv));
 	}
 	if (client[dest_id][client_id].handle &&
 	    !client[dest_id][client_id].svc_cnt) {
