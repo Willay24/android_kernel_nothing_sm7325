@@ -2,6 +2,7 @@
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
+#include "display/nothing-spacewar-sde-display.dtsi"
 
 &soc {
 	gpio_keys {
@@ -22,8 +23,9 @@
 		};
 	};
 
-	nothing_touch {
+	nothing_touch: nothing-touch {
 		compatible = "nothing-touch";
+		touch,name = "nothing_ts";
 		status = "okay";
 
 	};
@@ -166,12 +168,9 @@
 		focaltech,display-coords = <0 0 1080 2400>;
 		focaltech,ic-type = <0x3658d488>;
 
-		/* Nothing touch-feature tuning */
-		focaltech,touch-def-array = <3 3 3 3>;
-		focaltech,touch-range-array = <1 2 3 4 5>;
-		focaltech,touch-expert-array = <2 2 2 2
-						3 3 3 3
-						4 4 4 4>;
+		focaltech,touch-def-array   = <2 2 0 0>;
+		focaltech,touch-range-array = <0 15 30 45 60>;
+		focaltech,touch-expert-array = </* 12 u32s, 3 presets x 4 params */>;
 
 		vdd-supply   = <&L3C>;
 		avdd-supply  = <&L3C>;
