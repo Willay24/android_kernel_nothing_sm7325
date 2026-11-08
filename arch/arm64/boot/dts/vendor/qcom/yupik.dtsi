@@ -35,7 +35,7 @@
 	#size-cells = <2>;
 
 	chosen {
-		bootargs = "log_buf_len=256K rcupdate.rcu_expedited=1 kpti=off noirqdebug quiet";
+		bootargs = "log_buf_len=256K rcupdate.rcu_expedited=1 kpti=off noirqdebug quiet msm_drm.dsi_display0=qcom,mdss_dsi_nt37705_visionox_amoled_120hz_cmd:";
 	};
 
 	memory { device_type = "memory"; reg = <0 0 0 0>; };
@@ -460,6 +460,7 @@
 	};
 
 	qcom: ramoops {
+		status = "ok";
 		compatible = "ramoops";
 		reg = <0x0 0xb0000000 0x0 0x400000>;
 		record-size = <0x200000>;
