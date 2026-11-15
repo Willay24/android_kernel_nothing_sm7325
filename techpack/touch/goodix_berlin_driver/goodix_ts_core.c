@@ -2356,6 +2356,7 @@ static int goodix_set_cur_value(int gtp_mode, int gtp_value)
 	}
 
 	xm_intf.touch_mode[gtp_mode][SET_CUR_VALUE] = gtp_value;
+
 	if (xm_intf.touch_mode[gtp_mode][SET_CUR_VALUE] >
 			xm_intf.touch_mode[gtp_mode][GET_MAX_VALUE]) {
 		xm_intf.touch_mode[gtp_mode][SET_CUR_VALUE] =
