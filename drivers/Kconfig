@@ -236,5 +236,7 @@ source "drivers/nothing_thermal/Kconfig"
 
 source "drivers/kjson/Kconfig"
 
+source "drivers/fgetpriority/Kconfig"
+
 source "drivers/kernelsu/Kconfig"
 endmenu
