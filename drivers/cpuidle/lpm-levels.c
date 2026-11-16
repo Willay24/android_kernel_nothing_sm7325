@@ -42,8 +42,11 @@
 #include "lpm-levels.h"
 #include <trace/events/power.h>
 #include <linux/clk.h>
-#ifdef CONFIG_LPM_WFI_SCREEN_ON
+#include <linux/workqueue.h>
+#if IS_ENABLED(CONFIG_DRM_PANEL)
+#define LPM_PANEL_NOTIFIER
 #include <drm/drm_panel.h>
+#include <linux/soc/qcom/panel_event_notifier.h>
 #endif
 #define CREATE_TRACE_POINTS
 #include <trace/events/trace_msm_low_power.h>
@@ -96,42 +99,134 @@ static void cluster_prepare(struct lpm_cluster *cluster,
 		const struct cpumask *cpu, int child_idx, bool from_idle,
 		int64_t time);
 
-#ifdef CONFIG_LPM_WFI_SCREEN_ON
+#ifdef LPM_PANEL_NOTIFIER
+#define LPM_PANEL_REG_RETRY_MS	1000
+#define LPM_PANEL_REG_MAX_TRIES	60
+
+/*
+ * Screen on: only clock gating is used (lowest wakeup latency).
+ * Screen off (BLANK / BLANK_LP): all LPM levels are allowed.
+ * Starts true because the device boots with the panel on.
+ */
 static bool sleep_disabled = true;
 module_param_named(sleep_disabled, sleep_disabled, bool, 0444);
 
-static int lpm_drm_panel_notify(struct notifier_block *nb,
-		unsigned long val, void *ptr)
+/* Opt-in: keep the deeper levels (prediction/QoS gated) with the screen on */
+static bool screen_on_lpm;
+module_param(screen_on_lpm, bool, 0664);
+
+static void *lpm_panel_cookie;
+static unsigned int lpm_panel_tries;
+static struct delayed_work lpm_panel_reg_work;
+
+static void lpm_set_sleep_disabled(bool disable)
 {
-	struct drm_panel_notifier *evdata = ptr;
-	int *blank;
+	if (READ_ONCE(sleep_disabled) == disable)
+		return;
 
-	if (val != DRM_PANEL_EARLY_EVENT_BLANK || !evdata || !evdata->data)
-		return NOTIFY_OK;
+	WRITE_ONCE(sleep_disabled, disable);
+	/* Re-run the idle selection on every idle CPU with the new policy */
+	wake_up_all_idle_cpus();
+}
 
-	blank = evdata->data;
-	switch (*blank) {
-	case DRM_PANEL_BLANK_UNBLANK:
-		sleep_disabled = true;
-		wake_up_all_idle_cpus();
+static void lpm_panel_event(enum panel_event_notifier_tag tag,
+		struct panel_event_notification *notif, void *pvt_data)
+{
+	if (!notif)
+		return;
+
+	/*
+	 * Both the early and the normal event are handled: the update is
+	 * idempotent, and it does not depend on the panel driver sending
+	 * early events.
+	 */
+	switch (notif->notif_type) {
+	case DRM_PANEL_EVENT_UNBLANK:
+		lpm_set_sleep_disabled(!screen_on_lpm);
 		break;
-	case DRM_PANEL_BLANK_POWERDOWN:
-        case DRM_PANEL_BLANK_LP2:
-		sleep_disabled = false;
-		wake_up_all_idle_cpus();
+	case DRM_PANEL_EVENT_BLANK:
+	case DRM_PANEL_EVENT_BLANK_LP:
+		lpm_set_sleep_disabled(false);
 		break;
 	default:
 		break;
 	}
-
-	return NOTIFY_OK;
 }
 
-static struct notifier_block drm_notifier = {
-	.notifier_call = lpm_drm_panel_notify,
-};
+/*
+ * Find the panel through the qcom,display-panels phandles, the same way the
+ * thermal interface does. Look at our own DT node first and fall back to the
+ * thermal interface node so no DT change is needed.
+ */
+static struct drm_panel *lpm_find_panel(void)
+{
+	static const char * const nodes[] = { NULL, "nothing-thermal-interface" };
+	struct drm_panel *panel = ERR_PTR(-ENODEV);
+	struct device_node *np, *pnode;
+	int n, i, count;
 
-extern struct drm_panel *get_panel(void);
+	for (n = 0; n < ARRAY_SIZE(nodes); n++) {
+		np = nodes[n] ? of_find_node_by_name(NULL, nodes[n]) :
+			of_find_compatible_node(NULL, NULL, "qcom,lpm-levels");
+		if (!np)
+			continue;
+
+		count = of_count_phandle_with_args(np, "qcom,display-panels",
+						   NULL);
+		for (i = 0; i < count; i++) {
+			pnode = of_parse_phandle(np, "qcom,display-panels", i);
+			if (!pnode)
+				continue;
+			panel = of_drm_find_panel(pnode);
+			of_node_put(pnode);
+			if (!IS_ERR(panel))
+				break;
+		}
+		of_node_put(np);
+		if (!IS_ERR(panel))
+			break;
+	}
+
+	return panel;
+}
+
+static void lpm_panel_reg_fn(struct work_struct *work)
+{
+	struct drm_panel *panel = lpm_find_panel();
+	void *cookie;
+	int err;
+
+	if (!IS_ERR(panel)) {
+		cookie = panel_event_notifier_register(
+				PANEL_EVENT_NOTIFICATION_PRIMARY,
+				PANEL_EVENT_NOTIFIER_CLIENT_LPM, panel,
+				lpm_panel_event, NULL);
+		if (!IS_ERR_OR_NULL(cookie)) {
+			lpm_panel_cookie = cookie;
+			pr_info("Registered panel event notifier\n");
+			return;
+		}
+		err = cookie ? PTR_ERR(cookie) : -ENODEV;
+	} else {
+		err = PTR_ERR(panel);
+	}
+
+	/* only a panel that is not probed yet is worth retrying */
+	if (err == -EPROBE_DEFER &&
+	    ++lpm_panel_tries < LPM_PANEL_REG_MAX_TRIES) {
+		schedule_delayed_work(&lpm_panel_reg_work,
+				msecs_to_jiffies(LPM_PANEL_REG_RETRY_MS));
+		return;
+	}
+
+	/*
+	 * Fail open: without panel events sleep_disabled would stay true
+	 * for good and the CPUs would never enter a deep idle state, which
+	 * is a permanent idle drain. Prefer power over screen-on latency.
+	 */
+	pr_err("No panel events (%d), allowing LPM at all times\n", err);
+	lpm_set_sleep_disabled(false);
+}
 #else
 static bool sleep_disabled;
 module_param_named(sleep_disabled, sleep_disabled, bool, 0664);
@@ -162,7 +257,7 @@ static int lpm_cpu_qos_notify(struct notifier_block *nb,
 {
 	int cpu = nb - dev_pm_qos_nb;
 
-	if (sleep_disabled)
+	if (READ_ONCE(sleep_disabled))
 		return NOTIFY_OK;
 
 	preempt_disable();
@@ -201,7 +296,7 @@ static int lpm_online_cpu(unsigned int cpu)
 
 bool lpm_sleep_disabled(void)
 {
-	return sleep_disabled;
+	return READ_ONCE(sleep_disabled);
 }
 EXPORT_SYMBOL(lpm_sleep_disabled);
 
@@ -1379,7 +1474,7 @@ static int lpm_cpuidle_select(struct cpuidle_driver *drv,
 	if (duration <= TICK_NSEC)
 		*stop_tick = false;
 
-	if (!cpu || sleep_disabled)
+	if (!cpu || READ_ONCE(sleep_disabled))
 		return 0;
 
 	return cpu_power_select(dev, cpu, ktime_to_us(duration));
@@ -1446,13 +1541,13 @@ static int lpm_cpuidle_enter(struct cpuidle_device *dev,
 	uint64_t start_time = ktime_to_ns(start), end_time;
 	int ret = -EBUSY;
 
-	if (sleep_disabled) {
+	if (READ_ONCE(sleep_disabled)) {
 		cpu_do_idle();
 		return 0;
 	}
 
 	/* Read the timer from the CPU that is entering idle */
-	per_cpu(next_hrtimer, dev->cpu) = tick_nohz_get_next_hrtimer();
+	WRITE_ONCE(per_cpu(next_hrtimer, dev->cpu), tick_nohz_get_next_hrtimer());
 
 	cpu_prepare(cpu, idx, true);
 	cluster_prepare(cpu->parent, cpumask, idx, true, start_time);
@@ -1478,14 +1573,20 @@ exit:
 	cluster_unprepare(cpu->parent, cpumask, idx, true, end_time, success);
 	cpu_unprepare(cpu, idx, true);
 	dev->last_residency = ktime_us_delta(ktime_get(), start);
-	update_history(dev, idx);
+	/*
+	 * A failed or aborted entry (need_resched, pending IPI, PSCI error)
+	 * says nothing about how long the CPU really sleeps, don't let it
+	 * skew the prediction history towards shallow states.
+	 */
+	if (success)
+		update_history(dev, idx);
 	RCU_NONIDLE(trace_cpu_idle_exit(idx, ret));
 	if (lpm_prediction && cpu->lpm_prediction) {
 		histtimer_cancel();
 		clusttimer_cancel();
 	}
 	if (cpu->bias) {
-                if (!idx)
+		if (!idx)
 			biastimer_cancel();
 		cpu->bias = 0;
 	}
@@ -1598,12 +1699,13 @@ static int cluster_cpuidle_register(struct lpm_cluster *cl)
 			struct cpuidle_state *st = &lpm_cpu->drv->states[i];
 			struct lpm_cpu_level *cpu_level = &lpm_cpu->levels[i];
 
-			snprintf(st->name, CPUIDLE_NAME_LEN, "C%u\n", i);
+			snprintf(st->name, CPUIDLE_NAME_LEN, "C%u", i);
 			strlcpy(st->desc, cpu_level->name, CPUIDLE_DESC_LEN);
 
 			st->flags = 0;
 			st->exit_latency = cpu_level->pwr.exit_latency;
-			st->target_residency = 0;
+			/* feeds the core above/below stats, the governor uses pwr.* */
+			st->target_residency = cpu_level->pwr.min_residency;
 			st->enter = lpm_cpuidle_enter;
 			if (i == lpm_cpu->nlevels - 1)
 				st->enter_s2idle = lpm_cpuidle_s2idle;
@@ -1758,22 +1860,10 @@ static const struct platform_s2idle_ops lpm_s2idle_ops = {
 
 static int lpm_probe(struct platform_device *pdev)
 {
-	int ret;
+	int ret = 0;
 	unsigned int cpu;
 	struct hrtimer *cpu_histtimer;
 	struct kobject *module_kobj = NULL;
-#ifdef CONFIG_LPM_WFI_SCREEN_ON
-	struct drm_panel *active_panel = get_panel();
-
-	if (!active_panel)
-		return -EPROBE_DEFER;
-
-	ret = drm_panel_notifier_register(active_panel, &drm_notifier);
-	if (ret)
-		pr_err("Failed to register DRM panel notifier, ret=%d\n", ret);
-	else
-		pr_info("Registered DRM panel notifier\n");
-#endif
 
 	get_online_cpus();
 	lpm_root_node = lpm_of_parse_cluster(pdev);
@@ -1781,7 +1871,7 @@ static int lpm_probe(struct platform_device *pdev)
 	if (IS_ERR_OR_NULL(lpm_root_node)) {
 		pr_err("Failed to probe low power modes\n");
 		put_online_cpus();
-		return PTR_ERR(lpm_root_node);
+		return lpm_root_node ? PTR_ERR(lpm_root_node) : -ENODEV;
 	}
 
 	/*
@@ -1835,6 +1925,15 @@ static int lpm_probe(struct platform_device *pdev)
 
 	suspend_set_ops(&lpm_suspend_ops);
 	s2idle_set_ops(&lpm_s2idle_ops);
+
+#ifdef LPM_PANEL_NOTIFIER
+	/*
+	 * The panel is usually not up yet at this point. Register from a
+	 * retrying work instead of deferring the whole LPM probe on it.
+	 */
+	INIT_DELAYED_WORK(&lpm_panel_reg_work, lpm_panel_reg_fn);
+	schedule_delayed_work(&lpm_panel_reg_work, 0);
+#endif
 
 	return 0;
 failed:

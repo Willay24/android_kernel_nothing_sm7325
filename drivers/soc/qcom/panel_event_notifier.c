@@ -119,7 +119,7 @@ EXPORT_SYMBOL(panel_event_notifier_unregister);
  *                               client will be triggered to notify the event.
  *
  * @tag: tag suggesting the panel on which notification is triggered whether
- *I      primary or secondary display panel.
+ *      primary or secondary display panel.
  *
  * @notification: contains data required for client to address the notification.
  */
@@ -127,28 +127,22 @@ void panel_event_notification_trigger(enum panel_event_notifier_tag tag,
 		 struct panel_event_notification *notification)
 {
 	struct panel_event_notifier_entry *entry;
-	panel_event_notifier_handler handler = NULL;
+	panel_event_notifier_handler handler;
 	void *pvt_data;
 	int i;
 
-	if (!panel_event_notifier_tag_valid(tag)) {
-		pr_err("Invalid panel notifier tag\n");
+	if (!notification || !panel_event_notifier_tag_valid(tag)) {
+		pr_err("Invalid panel notifier tag or notification\n");
 		return;
 	}
 
 	for (i = 0; i < PANEL_EVENT_NOTIFIER_CLIENT_MAX; i++) {
 		mutex_lock(&panel_event_notifier_entries_lock);
 		entry = &panel_event_notifier_entries[i];
-		if (notification->panel != entry->panel) {
-			pr_debug("invalid panel found notification_panel:0x%x entry_panel:0x%x\n",
-					notification->panel, entry->panel);
-			mutex_unlock(&panel_event_notifier_entries_lock);
-			continue;
-		}
 
-		/* skip client entries not subscribed to tag */
-		if (entry->tag != tag) {
-			pr_err("tag mismatch entry->tag:%d tag:%d\n", entry->tag, tag);
+		/* empty slot, other panel or other tag: not for this client */
+		if (!entry->handler || entry->panel != notification->panel ||
+		    entry->tag != tag) {
 			mutex_unlock(&panel_event_notifier_entries_lock);
 			continue;
 		}
@@ -157,12 +151,10 @@ void panel_event_notification_trigger(enum panel_event_notifier_tag tag,
 		pvt_data = entry->pvt_data;
 		mutex_unlock(&panel_event_notifier_entries_lock);
 
-		pr_debug("triggering notification for tag:%d, type:%d\n",
-				tag, notification->notif_type);
+		pr_debug("client %d: tag:%d, type:%d\n",
+				i, tag, notification->notif_type);
 
-		if (handler)
-			handler(tag, notification, pvt_data);
-
+		handler(tag, notification, pvt_data);
 	}
 }
 EXPORT_SYMBOL(panel_event_notification_trigger);
