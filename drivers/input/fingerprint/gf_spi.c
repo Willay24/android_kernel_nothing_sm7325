@@ -16,7 +16,6 @@
 #include <linux/ioctl.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
-#include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/of_gpio.h>
 #include <linux/pm_wakeup.h>
@@ -25,6 +24,7 @@
 #include <net/netlink.h>
 #include <net/sock.h>
 #include <drm/drm_panel.h>
+#include <linux/soc/qcom/panel_event_notifier.h>
 
 #define GF_DEV_NAME		"goodix_fp"
 #define GF_CHRDEV_NAME		"goodix_fp_spi"
@@ -96,8 +96,7 @@ struct gf_dev {
 	struct device *dev;
 	struct input_dev *input;
 	struct wakeup_source *ws;
-	struct drm_panel *panel;
-	struct notifier_block panel_nb;
+	void *notifier_cookie;
 	struct mutex lock;
 	unsigned int users;
 	int reset_gpio;
@@ -232,24 +231,24 @@ static void gf_reset(struct gf_dev *gf_dev)
 		     GF_RESET_HIGH_MS * USEC_PER_MSEC + 100);
 }
 
-static int gf_panel_event(struct notifier_block *nb, unsigned long event,
-			  void *data)
+static void gf_panel_event(enum panel_event_notifier_tag tag,
+			   struct panel_event_notification *notification,
+			   void *data)
 {
-	struct drm_panel_notifier *evdata = data;
+	/* report before the panel changes state */
+	if (!notification || !notification->notif_data.early_trigger)
+		return;
 
-	if (event != DRM_PANEL_EARLY_EVENT_BLANK || !evdata || !evdata->data)
-		return NOTIFY_DONE;
-
-	switch (*(int *)evdata->data) {
-	case DRM_PANEL_BLANK_UNBLANK:
+	switch (notification->notif_type) {
+	case DRM_PANEL_EVENT_UNBLANK:
 		gf_netlink_send(GF_NET_EVENT_FB_UNBLACK);
 		break;
-	case DRM_PANEL_BLANK_POWERDOWN:
+	case DRM_PANEL_EVENT_BLANK:
 		gf_netlink_send(GF_NET_EVENT_FB_BLACK);
 		break;
+	default:
+		break;
 	}
-
-	return NOTIFY_OK;
 }
 
 static struct drm_panel *gf_find_panel(struct device_node *np)
@@ -273,22 +272,32 @@ static struct drm_panel *gf_find_panel(struct device_node *np)
 static void gf_panel_register(struct gf_dev *gf_dev)
 {
 	struct drm_panel *panel = gf_find_panel(gf_dev->dev->of_node);
+	void *cookie;
 
-	if (!panel || drm_panel_notifier_register(panel, &gf_dev->panel_nb)) {
-		dev_warn(gf_dev->dev, "no panel notifier\n");
+	if (!panel) {
+		dev_warn(gf_dev->dev, "no panel found\n");
 		return;
 	}
 
-	gf_dev->panel = panel;
+	cookie = panel_event_notifier_register(PANEL_EVENT_NOTIFICATION_PRIMARY,
+			PANEL_EVENT_NOTIFIER_CLIENT_FINGERPRINT,
+			panel, gf_panel_event, gf_dev);
+	if (IS_ERR_OR_NULL(cookie)) {
+		dev_warn(gf_dev->dev, "no panel notifier: %ld\n",
+			 PTR_ERR(cookie));
+		return;
+	}
+
+	gf_dev->notifier_cookie = cookie;
 }
 
 static void gf_panel_unregister(struct gf_dev *gf_dev)
 {
-	if (!gf_dev->panel)
+	if (!gf_dev->notifier_cookie)
 		return;
 
-	drm_panel_notifier_unregister(gf_dev->panel, &gf_dev->panel_nb);
-	gf_dev->panel = NULL;
+	panel_event_notifier_unregister(gf_dev->notifier_cookie);
+	gf_dev->notifier_cookie = NULL;
 }
 
 static void gf_report_click(struct gf_dev *gf_dev, unsigned int code)
@@ -520,8 +529,6 @@ static int gf_probe(struct spi_device *spi)
 	gf_dev->ws = wakeup_source_register(dev, "fp_ws");
 	if (!gf_dev->ws)
 		return -ENOMEM;
-
-	gf_dev->panel_nb.notifier_call = gf_panel_event;
 
 	mutex_lock(&gf_dev->lock);
 	gf_dev->dev = dev;

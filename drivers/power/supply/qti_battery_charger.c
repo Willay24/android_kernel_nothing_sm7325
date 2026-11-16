@@ -26,6 +26,7 @@
 #include <linux/soc/qcom/battery_charger.h>
 #ifdef CONFIG_DRM_PANEL
 #include <drm/drm_panel.h>
+#include <linux/soc/qcom/panel_event_notifier.h>
 #endif
 #include "qti_typec_class.h"
 
@@ -297,7 +298,7 @@ struct battery_chg_dev {
 	/* extcon for VBUS/ID notification for USB for micro USB */
 	struct extcon_dev		*extcon;
 #ifdef CONFIG_DRM_PANEL
-	struct notifier_block		drm_notifier;
+	void				*notifier_cookie;
 #endif
 	u32				*thermal_levels;
 	const char			*wls_fw_name;
@@ -3125,27 +3126,48 @@ static int drm_check_dt(struct device_node *np)
 	return PTR_ERR(panel);
 }
 
-static int battery_chg_notify(struct notifier_block *self, unsigned long event,
-			      void *data)
+static void battery_chg_panel_callback(enum panel_event_notifier_tag tag,
+		struct panel_event_notification *notification, void *data)
 {
-	struct battery_chg_dev *bcdev = container_of(self, struct battery_chg_dev,
-						     drm_notifier);
-	struct drm_panel_notifier *evdata = data;
-	int *blank = evdata->data;
+	struct battery_chg_dev *bcdev = data;
 
-	switch (*blank) {
-	case DRM_PANEL_BLANK_POWERDOWN:
+	if (!notification) {
+		pr_debug("Invalid panel notification\n");
+		return;
+	}
+
+	if (notification->notif_data.early_trigger)
+		return;
+
+	switch (notification->notif_type) {
+	case DRM_PANEL_EVENT_BLANK:
 		battery_chg_notify_disable(bcdev);
 		break;
-	case DRM_PANEL_BLANK_UNBLANK:
+	case DRM_PANEL_EVENT_UNBLANK:
 		battery_chg_notify_enable(bcdev);
 		break;
 	default:
-		pr_debug("Ignore panel event: %d\n", *blank);
+		pr_debug("Ignore panel event: %d\n", notification->notif_type);
 		break;
 	}
+}
 
-	return NOTIFY_OK;
+static void battery_chg_register_panel_notifier(struct battery_chg_dev *bcdev)
+{
+	void *cookie;
+
+	if (!active_panel)
+		return;
+
+	cookie = panel_event_notifier_register(PANEL_EVENT_NOTIFICATION_PRIMARY,
+			PANEL_EVENT_NOTIFIER_CLIENT_BATTERY_CHARGER,
+			active_panel, battery_chg_panel_callback, bcdev);
+	/* not fatal: charging must still work without panel events */
+	if (IS_ERR_OR_NULL(cookie))
+		pr_err("Failed to register panel notifier, rc=%ld\n",
+		       PTR_ERR(cookie));
+	else
+		bcdev->notifier_cookie = cookie;
 }
 #endif
 
@@ -3204,16 +3226,6 @@ static int battery_chg_probe(struct platform_device *pdev)
 		return (rc == -EPROBE_DEFER) ? rc : -ENODEV;
 	}
 
-	bcdev->drm_notifier.notifier_call = battery_chg_notify;
-	if (active_panel) {
-		rc = drm_panel_notifier_register(active_panel, &bcdev->drm_notifier);
-		if (rc) {
-			pr_err("Failed to register DRM panel notifier, rc=%d\n", rc);
-			return rc;
-		} else {
-			pr_info("Registered DRM panel notifier successfully\n");
-		}
-	}
 #endif
 
 	client_data.id = MSG_OWNER_BC;
@@ -3228,11 +3240,6 @@ static int battery_chg_probe(struct platform_device *pdev)
 		if (rc != -EPROBE_DEFER)
 			dev_err(dev, "Error in registering with pmic_glink %d\n",
 				rc);
-#ifdef CONFIG_DRM_PANEL
-		if (active_panel)
-			drm_panel_notifier_unregister(active_panel,
-						      &bcdev->drm_notifier);
-#endif
 		return rc;
 	}
 
@@ -3294,6 +3301,11 @@ static int battery_chg_probe(struct platform_device *pdev)
 
 	queue_work(system_power_efficient_wq, &bcdev->usb_type_work);
 
+#ifdef CONFIG_DRM_PANEL
+	/* last, so events only arrive once the driver is fully set up */
+	battery_chg_register_panel_notifier(bcdev);
+#endif
+
 	return 0;
 error:
 	proc_remove(bcdev->nt_proc_dir);
@@ -3306,11 +3318,6 @@ error:
 	pmic_glink_unregister_client(bcdev->client);
 	cancel_work_sync(&bcdev->nt_update_event);
 	unregister_reboot_notifier(&bcdev->reboot_notifier);
-#ifdef CONFIG_DRM_PANEL
-	if (active_panel)
-		drm_panel_notifier_unregister(active_panel,
-					      &bcdev->drm_notifier);
-#endif
 	return rc;
 }
 
@@ -3321,8 +3328,8 @@ static int battery_chg_remove(struct platform_device *pdev)
 
 	proc_remove(bcdev->nt_proc_dir);
 #ifdef CONFIG_DRM_PANEL
-	if (active_panel)
-		drm_panel_notifier_unregister(active_panel, &bcdev->drm_notifier);
+	if (bcdev->notifier_cookie)
+		panel_event_notifier_unregister(bcdev->notifier_cookie);
 #endif
 
 	cancel_delayed_work_sync(&bcdev->nt_update_status_work);
