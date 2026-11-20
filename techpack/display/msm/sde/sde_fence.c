@@ -79,7 +79,6 @@ uint32_t sde_sync_get_name_prefix(void *fence)
 /**
  * struct sde_fence - release/retire fence structure
  * @fence: base fence structure
- * @name: name of each fence- it is fence timeline + commit_count
  * @fence_list: list to associated this fence on timeline/context
  * @fd: fd attached to this fence - debugging purpose.
  */
@@ -137,7 +136,7 @@ static bool sde_fence_signaled(struct dma_fence *fence)
 	 * after which it is re-polled.
 	 */
 	status = ((int)(fence->seqno - data_race(f->ctx->done_count)) <= 0);
-	SDE_DEBUG("status:%d fence seq:%llu and timeline:%d\n",
+	SDE_DEBUG("status:%d fence seq:%llu and timeline:%u\n",
 			status, fence->seqno, f->ctx->done_count);
 	return status;
 }

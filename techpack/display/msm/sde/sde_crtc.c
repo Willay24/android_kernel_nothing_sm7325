@@ -44,6 +44,11 @@
 #include "sde_vm.h"
 #include "dsi_display.h"
 
+#if defined(CONFIG_DRM_SDE_EXPO) || defined(CONFIG_NOTHING)
+#include "dsi_display.h"
+#include "dsi_panel.h"
+#endif
+
 #define SDE_PSTATES_MAX (SDE_STAGE_MAX * 4)
 #define SDE_MULTIRECT_PLANE_MAX (SDE_STAGE_MAX * 2)
 
@@ -410,7 +415,7 @@ static ssize_t measured_fps_show(struct device *device,
 	fps_int = (uint64_t) sde_crtc->fps_info.measured_fps;
 	fps_decimal = do_div(fps_int, 10);
 	return scnprintf(buf, PAGE_SIZE,
-	"fps: %d.%d duration:%d frame_count:%lld\n", fps_int, fps_decimal,
+	"fps: %lld.%lld duration:%d frame_count:%lld\n", fps_int, fps_decimal,
 			sde_crtc->fps_info.fps_periodic_duration, frame_count);
 }
 
@@ -1464,6 +1469,22 @@ static void _sde_crtc_setup_blend_cfg_by_stage(struct sde_crtc_mixer *mixer,
 	}
 }
 
+#ifdef CONFIG_NOTHING
+static bool _sde_crtc_fod_stage_shared(struct drm_crtc *crtc,
+		struct sde_crtc_state *cstate)
+{
+	struct drm_plane *plane;
+
+	drm_atomic_crtc_for_each_plane(plane, crtc) {
+		if (plane->state &&
+		    to_sde_plane_state(plane->state)->stage ==
+					cstate->fod_dim_layer.stage)
+			return true;
+	}
+	return false;
+}
+#endif
+
 static void _sde_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 		struct drm_crtc_state *old_state, struct sde_crtc *sde_crtc,
 		struct sde_crtc_mixer *mixer)
@@ -1616,6 +1637,25 @@ static void _sde_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 						mixer, &cstate->dim_layer[i]);
 			clear_bit(SDE_CRTC_DIRTY_DIM_LAYERS, cstate->dirty);
 		}
+
+#ifdef CONFIG_NOTHING
+		/* not gated on the dirty bit: mixer_op_mode is rebuilt every pass */
+		if (cstate->fod_pressed &&
+		    !_sde_crtc_fod_stage_shared(crtc, cstate)) {
+			_sde_crtc_setup_dim_layer_cfg(crtc, sde_crtc,
+					mixer, &cstate->fod_dim_layer);
+			cstate->fod_dim_valid = true;
+		}
+#endif
+#ifdef CONFIG_DRM_SDE_EXPO
+		if (test_bit(SDE_CRTC_DIRTY_DIM_LAYER_EXPO, cstate->dirty)) {
+			if (cstate->exposure_dim_layer) {
+				_sde_crtc_setup_dim_layer_cfg(crtc, sde_crtc,
+						mixer, cstate->exposure_dim_layer);
+			}
+			clear_bit(SDE_CRTC_DIRTY_DIM_LAYER_EXPO, cstate->dirty);
+		}
+#endif
 	}
 }
 
@@ -1724,6 +1764,13 @@ static void _sde_crtc_blend_setup(struct drm_crtc *crtc,
 		set_bit(SDE_CRTC_DIRTY_DIM_LAYERS, sde_crtc_state->dirty);
 		clear_bit(SDE_CRTC_DIRTY_DIM_LAYERS, &sde_crtc->revalidate_mask);
 	}
+
+#ifdef CONFIG_DRM_SDE_EXPO
+	if (test_bit(SDE_CRTC_DIRTY_DIM_LAYER_EXPO, &sde_crtc->revalidate_mask)) {
+		set_bit(SDE_CRTC_DIRTY_DIM_LAYER_EXPO, sde_crtc_state->dirty);
+		clear_bit(SDE_CRTC_DIRTY_DIM_LAYER_EXPO, &sde_crtc->revalidate_mask);
+	}
+#endif
 
 	for (i = 0; i < sde_crtc->num_mixers; i++) {
 		if (!mixer[i].hw_lm) {
@@ -2730,6 +2777,51 @@ static void _sde_crtc_set_dim_layer_v1(struct drm_crtc *crtc,
 clear:
 	set_bit(SDE_CRTC_DIRTY_DIM_LAYERS, cstate->dirty);
 }
+
+#ifdef CONFIG_DRM_SDE_EXPO
+static int sde_crtc_config_exposure_dim_layer(struct drm_crtc_state *crtc_state, int stage)
+{
+	struct sde_kms *kms;
+	struct sde_hw_dim_layer *dim_layer;
+	struct sde_crtc_state *cstate = to_sde_crtc_state(crtc_state);
+	struct drm_display_mode *mode = &crtc_state->adjusted_mode;
+	int alpha = sde_crtc_get_property(cstate, CRTC_PROP_DIM_LAYER_EXPO);
+
+	kms = _sde_crtc_get_kms(crtc_state->crtc);
+	if (!kms || !kms->catalog) {
+		return -EINVAL;
+	}
+
+	if (cstate->num_dim_layers == SDE_MAX_DIM_LAYERS - 1) {
+		pr_err("failed to get available dim layer for exposure\n");
+		return -EINVAL;
+	}
+
+	if (!alpha) {
+		cstate->exposure_dim_layer = NULL;
+		return 0;
+	}
+
+	if ((stage + SDE_STAGE_0) >= kms->catalog->mixer[0].sblk->maxblendstages) {
+		return -EINVAL;
+	}
+
+	dim_layer = &cstate->dim_layer[cstate->num_dim_layers];
+	dim_layer->flags = SDE_DRM_DIM_LAYER_INCLUSIVE;
+	dim_layer->stage = stage + SDE_STAGE_0;
+
+	dim_layer->rect.x = 0;
+	dim_layer->rect.y = 0;
+	dim_layer->rect.w = mode->hdisplay;
+	dim_layer->rect.h = mode->vdisplay;
+	dim_layer->color_fill = (struct sde_mdss_color) {0, 0, 0, alpha};
+	cstate->exposure_dim_layer = dim_layer;
+
+	set_bit(SDE_CRTC_DIRTY_DIM_LAYER_EXPO, cstate->dirty);
+
+	return 0;
+}
+#endif
 
 /**
  * _sde_crtc_set_dest_scaler - copy dest scaler settings from userspace
@@ -4018,6 +4110,9 @@ void sde_crtc_reset_sw_state(struct drm_crtc *crtc)
 
 	/* mark other properties which need to be dirty for next update */
 	set_bit(SDE_CRTC_DIRTY_DIM_LAYERS, &sde_crtc->revalidate_mask);
+#ifdef CONFIG_DRM_SDE_EXPO
+	set_bit(SDE_CRTC_DIRTY_DIM_LAYER_EXPO, &sde_crtc->revalidate_mask);
+#endif
 	if (cstate->num_ds_enabled)
 		set_bit(SDE_CRTC_DIRTY_DEST_SCALER, cstate->dirty);
 }
@@ -4126,7 +4221,6 @@ static void sde_crtc_handle_power_event(u32 event_type, void *arg)
 static void _sde_crtc_reset(struct drm_crtc *crtc)
 {
 	struct sde_crtc *sde_crtc = to_sde_crtc(crtc);
-	struct sde_crtc_state *cstate = to_sde_crtc_state(crtc->state);
 
 	/* mark mixer cfgs dirty before wiping them */
 	sde_crtc_clear_cached_mixer_cfg(crtc);
@@ -4826,6 +4920,46 @@ static int _sde_crtc_check_get_pstates(struct drm_crtc *crtc,
 	return rc;
 }
 
+#ifdef CONFIG_DRM_SDE_EXPO
+static int sde_crtc_exposure_atomic_check(struct sde_crtc_state *cstate,
+		struct plane_state *pstates, int cnt)
+{
+	int i, zpos = 0;
+	struct dsi_display *dsi_display = get_main_display();
+	struct dsi_panel *panel = dsi_display ? dsi_display->panel : NULL;
+
+	if (!panel || !panel->dimlayer_exposure) {
+		cstate->exposure_dim_layer = NULL;
+		return 0;
+	}
+
+	for (i = 0; i < cnt; i++) {
+		if (pstates[i].stage > zpos)
+			zpos = pstates[i].stage;
+	}
+	zpos++;
+
+#ifdef CONFIG_NOTHING
+	if (cstate->fod_pressed) {
+		struct sde_kms *kms = _sde_crtc_get_kms(cstate->base.crtc);
+
+		if (kms && kms->catalog) {
+			int off = kms->catalog->has_base_layer ? 0 : SDE_STAGE_0;
+
+			zpos = max(zpos, (int)cstate->fod_dim_layer.stage - off + 1);
+		}
+	}
+#endif
+
+	if (sde_crtc_config_exposure_dim_layer(&cstate->base, zpos)) {
+		SDE_ERROR("Failed to config dim layer\n");
+		return -EINVAL;
+	}
+
+	return 0;
+}
+#endif
+
 static int _sde_crtc_check_zpos(struct drm_crtc_state *state,
 		struct sde_crtc *sde_crtc,
 		struct plane_state *pstates,
@@ -4899,41 +5033,80 @@ static int _sde_crtc_check_zpos(struct drm_crtc_state *state,
 	return rc;
 }
 
-bool sde_crtc_is_fod_enabled(struct drm_crtc_state *state)
+#ifdef CONFIG_NOTHING
+static void sde_crtc_fod_atomic_check(struct drm_crtc *crtc,
+		struct sde_crtc_state *cstate, struct plane_state *pstates, int cnt)
 {
-	struct sde_crtc_state *cstate = to_sde_crtc_state(state);
+	struct drm_display_mode *mode = &cstate->base.adjusted_mode;
+	struct sde_hw_dim_layer layer;
+	struct dsi_display *display;
+	struct sde_kms *kms;
+	int i, stage, off, top;
+	int fod_idx = -1, max_stage = -1;
+	bool active = false;
+	u32 alpha;
 
-	return cstate->fod_dim_alpha != 0;
-}
+	memset(&layer, 0, sizeof(layer));
 
-static void
-sde_crtc_fod_atomic_check(struct sde_crtc_state *cstate,
-			  struct plane_state *pstates, int cnt)
-{
-	unsigned int fod_plane_idx, plane_idx;
-	u8 alpha = 0;
+	kms = _sde_crtc_get_kms(crtc);
+	display = get_main_display();
+	if (!kms || !kms->catalog || !display || !display->panel)
+		goto done;
 
-	for (plane_idx = 0; plane_idx < cnt; plane_idx++)
-		if (sde_plane_is_fod_layer(pstates[plane_idx].drm_pstate))
-			break;
-
-	fod_plane_idx = plane_idx;
-
-	if (fod_plane_idx != cnt) {
-		struct dsi_display *display = get_main_display();
-		alpha = dsi_panel_get_fod_dim_alpha(display->panel);
+	for (i = 0; i < cnt; i++) {
+		if (pstates[i].stage > max_stage)
+			max_stage = pstates[i].stage;
+		if (fod_idx < 0 &&
+			sde_plane_is_fod_layer(pstates[i].drm_pstate))
+			fod_idx = i;
 	}
 
-	cstate->fod_dim_alpha = alpha;
+	if (fod_idx < 0 && !dsi_panel_get_force_fod_ui(display->panel))
+		goto done;
 
-	for (plane_idx = 0; plane_idx < cnt; plane_idx++) {
-		if (plane_idx == fod_plane_idx)
-			continue;
+	if (display->panel->power_mode != SDE_MODE_DPMS_ON)
+		goto done;
 
-		sde_plane_set_fod_dim_alpha(pstates[plane_idx].sde_pstate,
-					    alpha);
+	alpha = dsi_panel_get_fod_dim_alpha(display->panel);
+	if (!alpha)
+		goto done;
+
+	off = kms->catalog->has_base_layer ? 0 : SDE_STAGE_0;
+	top = max_stage + 1 + off;
+	if (top > kms->catalog->mixer[0].sblk->maxblendstages) {
+		SDE_DEBUG("no free blend stage for fod dim layer\n");
+		goto done;
 	}
+
+	/* FOD plane: take its slot. force_fod_ui: sit above everything. */
+	stage = fod_idx >= 0 ? pstates[fod_idx].stage : max_stage + 1;
+
+	layer.flags = SDE_DRM_DIM_LAYER_INCLUSIVE;
+	layer.stage = stage + off;
+	layer.rect.x = 0;
+	layer.rect.y = 0;
+	layer.rect.w = mode->hdisplay;
+	layer.rect.h = mode->vdisplay;
+	layer.color_fill.color_3 = alpha;
+	active = true;
+
+	if (fod_idx >= 0)
+		for (i = 0; i < cnt; i++)
+			if (pstates[i].stage >= stage)
+				pstates[i].stage++;
+
+done:
+	if (active != cstate->fod_pressed ||
+		memcmp(&layer, &cstate->fod_dim_layer, sizeof(layer)))
+		set_bit(SDE_CRTC_DIRTY_DIM_LAYERS, cstate->dirty);
+
+	if (!active || !cstate->fod_pressed)
+		cstate->fod_dim_valid = false;
+
+	cstate->fod_pressed = active;
+	cstate->fod_dim_layer = layer;
 }
+#endif
 
 static int _sde_crtc_atomic_check_pstates(struct drm_crtc *crtc,
 		struct drm_crtc_state *state,
@@ -4964,7 +5137,15 @@ static int _sde_crtc_atomic_check_pstates(struct drm_crtc *crtc,
 	if (rc)
 		return rc;
 
-	sde_crtc_fod_atomic_check(cstate, pstates, cnt);
+#ifdef CONFIG_NOTHING
+	sde_crtc_fod_atomic_check(crtc, cstate, pstates, cnt);
+#endif
+
+#ifdef CONFIG_DRM_SDE_EXPO
+	rc = sde_crtc_exposure_atomic_check(cstate, pstates, cnt);
+	if (rc)
+		return rc;
+#endif
 
 	/* assign mixer stages based on sorted zpos property */
 	rc = _sde_crtc_check_zpos(state, sde_crtc, pstates, cstate, mode, cnt);
@@ -5519,6 +5700,11 @@ static void sde_crtc_install_properties(struct drm_crtc *crtc,
 	if (catalog->mdp[0].has_dest_scaler)
 		sde_crtc_install_dest_scale_properties(sde_crtc, catalog,
 				info);
+
+#ifdef CONFIG_DRM_SDE_EXPO
+	msm_property_install_volatile_range(&sde_crtc->property_info,
+			"dim_layer_exposure", 0x0, 0, ~0, 0, CRTC_PROP_DIM_LAYER_EXPO);
+#endif
 
 	if (catalog->dspp_count && catalog->rc_count)
 		sde_kms_info_add_keyint(info, "rc_mem_size",
@@ -6837,11 +7023,6 @@ struct drm_crtc *sde_crtc_init(struct drm_device *dev, struct drm_plane *plane)
 			__sde_crtc_static_cache_read_work);
 	kthread_init_work(&sde_crtc->early_wakeup_work,
 					__sde_crtc_early_wakeup_work);
-
-	SDE_DEBUG("crtc=%d new_llcc=%d, old_llcc=%d\n",
-		crtc->base.id,
-		sde_crtc->new_perf.llcc_active,
-		sde_crtc->cur_perf.llcc_active);
 
 	SDE_DEBUG("%s: successfully initialized crtc\n", sde_crtc->name);
 	return crtc;

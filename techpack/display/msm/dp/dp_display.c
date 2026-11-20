@@ -1097,7 +1097,7 @@ static void dp_display_mst_init(struct dp_display_private *dp)
 
 	/* add extra delay if MST state is not cleared */
 	if (old_mstm_ctrl) {
-		DP_MST_DEBUG("MSTM_CTRL is not cleared, wait %dus\n",
+		DP_MST_DEBUG("MSTM_CTRL is not cleared, wait %luus\n",
 				clear_mstm_ctrl_timeout_us);
 		usleep_range(clear_mstm_ctrl_timeout_us,
 			clear_mstm_ctrl_timeout_us + 1000);
@@ -3111,7 +3111,7 @@ static int dp_display_validate_topology(struct dp_display_private *dp,
 
 	if (num_lm > avail_res->num_lm) {
 		DP_DEBUG("mode %sx%d is invalid, not enough lm %d %d\n",
-				mode->name, fps, num_lm, num_lm, avail_res->num_lm);
+				mode->name, fps, num_lm, avail_res->num_lm);
 		return -EPERM;
 	} else if (num_dsc > avail_res->num_dsc) {
 		DP_DEBUG("mode %sx%d is invalid, not enough dsc %d %d\n",

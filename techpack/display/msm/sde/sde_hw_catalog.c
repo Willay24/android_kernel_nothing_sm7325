@@ -4005,6 +4005,7 @@ static int sde_parse_reg_dma_dt(struct device_node *np,
 		sde_cfg->mdp[i].clk_ctrls[sde_cfg->dma_cfg.clk_ctrl].bit_off =
 			PROP_BITVALUE_ACCESS(prop_value,
 					REG_DMA_CLK_CTRL, 0, 1);
+		sde_cfg->mdp[i].clk_ctrls[sde_cfg->dma_cfg.clk_ctrl].val = -1;
 	}
 
 end:
@@ -4068,7 +4069,7 @@ static int _sde_qos_parse_dt_cfg(struct sde_mdss_cfg *cfg, int *prop_count,
 			cfg->perf.danger_lut[i] =
 				PROP_VALUE_ACCESS(prop_value,
 						QOS_DANGER_LUT, i);
-			SDE_DEBUG("danger usage:%i lut:0x%x\n",
+			SDE_DEBUG("danger usage:%i lut:0x%llx\n",
 					i, cfg->perf.danger_lut[i]);
 		}
 	}
@@ -4079,7 +4080,7 @@ static int _sde_qos_parse_dt_cfg(struct sde_mdss_cfg *cfg, int *prop_count,
 			cfg->perf.safe_lut[i] =
 				PROP_VALUE_ACCESS(prop_value,
 					QOS_SAFE_LUT, i);
-			SDE_DEBUG("safe usage:%d lut:0x%x\n",
+			SDE_DEBUG("safe usage:%d lut:0x%llx\n",
 				i, cfg->perf.safe_lut[i]);
 		}
 	}
