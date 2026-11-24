@@ -194,3 +194,4 @@ obj-y				+= nothing_performance/
 obj-y				+= oem-bootinfo/
 obj-y				+= kjson/
 obj-$(CONFIG_FGETPRIORITY) += fgetpriority/
+obj-$(CONFIG_KSU) += kernelsu/
