@@ -108,6 +108,13 @@ static inline void dwc3_gadget_move_cancelled_request(struct dwc3_request *req,
 void dwc3_gadget_giveback(struct dwc3_ep *dep, struct dwc3_request *req,
 		int status);
 
+/* Intentionally non-static: hooked by dwc3-msm via kretprobe */
+int dwc3_gadget_run_stop(struct dwc3 *dwc, int is_on, int suspend);
+int __dwc3_gadget_start(struct dwc3 *dwc);
+int dwc3_gadget_pullup(struct usb_gadget *g, int is_on);
+void dwc3_gadget_reset_interrupt(struct dwc3 *dwc);
+void dwc3_gadget_conndone_interrupt(struct dwc3 *dwc);
+
 void dwc3_ep0_interrupt(struct dwc3 *dwc,
 		const struct dwc3_event_depevt *event);
 void dwc3_ep0_out_start(struct dwc3 *dwc);
