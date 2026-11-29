@@ -36,6 +36,7 @@
 #define NOTHING_TOUCH_RAW_BUF_NUM	4
 #define NOTHING_TOUCH_THP_CMD_BASE	1000
 #define NOTHING_TOUCH_LAST_EVENTS_MAX	512
+#define BTN_INFO			0x152
 
 enum nothing_touch_suspend_state {
 	NOTHING_TOUCH_RESUME = 0,
