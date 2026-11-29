@@ -33,6 +33,12 @@
 * 1.Included header files
 *****************************************************************************/
 #include "focaltech_core.h"
+#ifdef FTS_NOTHING_TOUCHFEATURE
+#include "../../../techpack/touch/nothing/nothing_touch.h"
+#endif
+#ifdef FTS_NOTHING_TOUCHFEATURE
+#include "../../../techpack/touch/nothing/nothing_touch.h"
+#endif
 
 /******************************************************************************
 * Private constant and macro definitions using #define
