@@ -99,9 +99,17 @@
 #define FTS_REG_MODULE_ID                   0xE3
 #define FTS_REG_LIC_VER                     0xE4
 #define FTS_REG_ESD_SATURATE                0xED
+
+#define FTS_PALM_EN                         0x9a
+#define FTS_PALM_DATA                       0x9b
+#define FTS_PALM_ON                         0x05
+#define FTS_PALM_OFF                        0x00
 #define FACTORY_REG_OPEN_ADDR               0xCF
 #define FACTORY_REG_OPEN_ADDR_FOD           0x02
 #define FTS_REG_EDGE_MODE_EN                0x8C
+#define FTS_REG_EDGE_FILTER_LEVEL           0x8d
+#define FTS_REG_ORIENTATION                 0x8C
+#define FTS_CMD_GAME_MODE                   0xC1
 
 #define FTS_SYSFS_ECHO_ON(buf)      (buf[0] == '1' || buf[0] == '2')
 #define FTS_SYSFS_ECHO_OFF(buf)     (buf[0] == '0')

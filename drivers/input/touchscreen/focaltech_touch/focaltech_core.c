@@ -44,6 +44,9 @@
 #include <linux/soc/qcom/panel_event_notifier.h>
 #endif
 #include "focaltech_core.h"
+#ifdef FTS_NOTHING_TOUCHFEATURE
+#include "../../../techpack/touch/nothing/nothing_touch.h"
+#endif
 
 /*****************************************************************************
 * Private constant and macro definitions using #define
