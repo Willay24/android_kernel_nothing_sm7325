@@ -133,6 +133,8 @@ static DEFINE_PER_CPU_READ_MOSTLY(u32, cpu_max_freq);
 enum cpu_throttle_src {
 	CPU_CPUFREQ_THROTTLE,
 	CPU_HW_THROTTLE,
+	/* Frequency caps applied by the Nothing thermal interface */
+	CPU_SW_THERMAL_THROTTLE,
 	MAX_CPU_THROTTLE_SRCS
 };
 
@@ -487,6 +489,26 @@ void fie_cpufreq_pressure(int cpu, unsigned int cap)
 	raw_spin_unlock_irqrestore(&t->throt_lock, flags);
 }
 EXPORT_SYMBOL_GPL(fie_cpufreq_pressure);
+
+/*
+ * Report a software thermal cap (e.g. the freq QoS max set from
+ * nothing_thermal_interface) as thermal pressure. It is its own throttle
+ * source, so it aggregates (min) with the LMh/cpufreq one instead of
+ * overwriting it. Pass UINT_MAX to drop the pressure.
+ */
+void fie_sw_thermal_pressure(int cpu, unsigned int cap)
+{
+	struct throt_data *t = per_cpu(domain_throt_data, cpu);
+	unsigned long flags;
+
+	if (!t)
+		return;
+
+	raw_spin_lock_irqsave(&t->throt_lock, flags);
+	update_thermal_pressure(t, CPU_SW_THERMAL_THROTTLE, cap);
+	raw_spin_unlock_irqrestore(&t->throt_lock, flags);
+}
+EXPORT_SYMBOL_GPL(fie_sw_thermal_pressure);
 
 void fie_rate_set(int cpu, unsigned int freq)
 {
