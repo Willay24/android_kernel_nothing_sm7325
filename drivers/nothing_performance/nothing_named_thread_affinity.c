@@ -14,20 +14,16 @@
 #include <linux/string.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
-#include <linux/atomic/atomic-instrumented.h>
+#include <linux/atomic.h>
 
 #include <kernel/sched/sched.h>
 
 #include <uapi/linux/prctl.h>
 
-#include <trace/hooks/vendor_hooks.h>
-#include <trace/hooks/sys.h>
-#include <trace/hooks/sched.h>
+#include <linux/nothing_named_thread_affinity.h>
 
-#include "nothing_named_thread_affinity.h"
 #include "nt_performance_proc.h"
 #include "nt_performance_print.h"
-#include "nt_performance_common.h"
 
 #ifdef TAG
 #undef TAG
@@ -70,7 +66,7 @@ typedef struct {
 #define DEFINE_NAMED_THREAD_AFFINITY_POLICY_LIST(x) \
 	named_thread_affinity_policy x[MAX_POLICY_COUNT];
 
-DEFINE_NAMED_THREAD_AFFINITY_POLICY_LIST(target_policy_list)
+static named_thread_affinity_policy target_policy_list[MAX_POLICY_COUNT];
 
 static pid_t target_pid = 0;
 static atomic_t target_info_sufficient = ATOMIC_INIT(DISABLE);
@@ -88,23 +84,22 @@ typedef struct {
 static set_task_affinity_work set_task_affinity_work_list[MAX_SET_TASK_AFFINITY_WORK_COUNT];
 static struct workqueue_struct *set_task_affinity_wq = NULL;
 
-void init_target_info_value(void);
-void reset_target_info_and_work(void);
+static void init_target_info_value(void);
+static void reset_target_info_and_work(void);
 
-DEFINE_SPINLOCK(target_info_spinlock);
-void inline lock_target_info(void)
+/* All users run in process context, so a plain spinlock is sufficient. */
+static DEFINE_SPINLOCK(target_info_spinlock);
+static inline void lock_target_info(void)
 {
-	unsigned long flags = 0;
-	spin_lock_irqsave(&target_info_spinlock, flags);
+	spin_lock(&target_info_spinlock);
 }
 
-void inline unlock_target_info(void)
+static inline void unlock_target_info(void)
 {
-	unsigned long flags = 0;
-	spin_unlock_irqrestore(&target_info_spinlock, flags);
+	spin_unlock(&target_info_spinlock);
 }
 
-int get_target_info(pid_t *pid, named_thread_affinity_policy *list)
+static int get_target_info(pid_t *pid, named_thread_affinity_policy *list)
 {
 	int ret = 0;
 
@@ -124,12 +119,12 @@ out:
 	return ret;
 }
 
-bool inline is_target_info_sufficient(void)
+static inline bool is_target_info_sufficient(void)
 {
 	return (atomic_read(&target_info_sufficient) == ENABLE);
 }
 
-bool inline update_target_info_sufficient_locked(void)
+static inline bool update_target_info_sufficient_locked(void)
 {
 	if (target_pid && atomic_read(&target_policy_count)) {
 		atomic_set(&target_info_sufficient, ENABLE);
@@ -140,7 +135,7 @@ bool inline update_target_info_sufficient_locked(void)
 	return false;
 }
 
-bool check_intersects_with_online_cpu(cpumask_t *mask)
+static bool check_intersects_with_online_cpu(cpumask_t *mask)
 {
 	return cpumask_intersects(mask, cpu_online_mask);
 }
@@ -202,7 +197,7 @@ out:
 	return ret;
 }
 
-void inline clean_delay_work(set_task_affinity_work *delay_work)
+static inline void clean_delay_work(set_task_affinity_work *delay_work)
 {
 	cpumask_t all_mask = CPU_MASK_ALL;
 	if (!delay_work) {
@@ -312,7 +307,7 @@ out:
 	return ret;
 }
 
-int set_task_affinity(struct task_struct *t, cpumask_t *new_mask, bool silence)
+static int set_task_affinity(struct task_struct *t, cpumask_t *new_mask, bool silence)
 {
 	int ret = 0;
 
@@ -340,17 +335,17 @@ out:
 	return ret;
 }
 
-int set_task_affinity_silence(struct task_struct *t, cpumask_t *new_mask)
+static int set_task_affinity_silence(struct task_struct *t, cpumask_t *new_mask)
 {
 	return set_task_affinity(t, new_mask, true);
 }
 
-int set_task_affinity_notify(struct task_struct *t, cpumask_t *new_mask)
+static int set_task_affinity_notify(struct task_struct *t, cpumask_t *new_mask)
 {
 	return set_task_affinity(t, new_mask, false);
 }
 
-int set_target_process_named_thread_affinity(char *thread_name, cpumask_t *cpumask)
+static int set_target_process_named_thread_affinity(char *thread_name, cpumask_t *cpumask)
 {
 	int ret = 0;
 	struct task_struct *p, *t;
@@ -391,7 +386,7 @@ out:
 	return ret;
 }
 
-void set_named_thread_affinity(struct task_struct *p)
+static void set_named_thread_affinity(struct task_struct *p)
 {
 	pid_t pid;
 	DEFINE_NAMED_THREAD_AFFINITY_POLICY_LIST(policy_list)
@@ -491,7 +486,7 @@ out:
 	return 0;
 }
 
-int add_target_named_thread_affinity_policy(char *thread_name, cpumask_t *cpumask)
+static int add_target_named_thread_affinity_policy(char *thread_name, cpumask_t *cpumask)
 {
 	int ret = -1;
 	int i;
@@ -787,7 +782,7 @@ static int target_pid_proc_open(struct inode *inode, struct file *file)
 	return single_open(file, target_pid_proc_show, NULL);
 }
 
-void remove_nt_named_thread_affinity_proc_node(void)
+static void remove_nt_named_thread_affinity_proc_node(void)
 {
 	REMOVE_PROC_ENTRY(debug_node_pentry)
 	REMOVE_PROC_ENTRY(reset_node_pentry)
@@ -796,7 +791,7 @@ void remove_nt_named_thread_affinity_proc_node(void)
 	REMOVE_PROC_ENTRY(nt_named_thread_affinity_dir_pentry)
 }
 
-int create_nt_named_thread_affinity_proc_node(void)
+static int create_nt_named_thread_affinity_proc_node(void)
 {
 	int ret;
 
@@ -862,7 +857,7 @@ out:
 	return ret;
 }
 
-bool is_skip_process_setaffinity(struct task_struct *p, const struct cpumask *in_mask)
+static bool is_skip_process_setaffinity(struct task_struct *p, const struct cpumask *in_mask)
 {
 	int i;
 	pid_t pid;
@@ -900,61 +895,37 @@ bool is_skip_process_setaffinity(struct task_struct *p, const struct cpumask *in
 }
 
 /*
- * Hook in probe_android_vh_sched_setaffinity_early
+ * Called directly from sched_setaffinity() (kernel/sched/core.c).
  *
- * This function will skip setaffinity action if match currnet policy.
+ * Returns true if the request must be silently ignored because the task is a
+ * thread of the target process whose name matches a configured policy.
  */
-void check_setaffinity_skip_by_named_thread_affinity(void *ignore, struct task_struct *p, const struct cpumask *in_mask, bool *skip)
+bool nt_named_thread_affinity_skip_setaffinity(struct task_struct *p, const struct cpumask *in_mask)
 {
-	if (!p || !in_mask || !skip) {
-		return;
-	}
+	if (!p || !in_mask)
+		return false;
 
-	if (!is_target_info_sufficient()) {
-		return;
-	}
+	if (!is_target_info_sufficient())
+		return false;
 
-	*skip = is_skip_process_setaffinity(p, in_mask);
+	return is_skip_process_setaffinity(p, in_mask);
 }
 
 /*
- * Hook in probe_android_vh_syscall_prctl_finished
+ * Called directly at the end of prctl() (kernel/sys.c).
  *
- * This function will trigger set_affinity_to_thread to thread just being named
- * if relative info is sufficient.
+ * Applies the matching affinity policy to a thread that has just been named.
  */
-void set_thread_affinity_on_set_name(void *ignore, int option, struct task_struct *p)
+void nt_named_thread_affinity_on_prctl(int option, struct task_struct *p)
 {
-	if (!p) {
+	if (!p)
 		return;
-	}
 
-	if (option == PR_SET_NAME) {
+	if (option == PR_SET_NAME)
 		set_named_thread_affinity(p);
-	}
 }
 
-bool check_vendor_hooks(void)
-{
-	int ret = 0;
-
-	if (!hook_trace_android_vh_syscall_prctl_finished) {
-		pr_err("Check trace_android_vh_syscall_prctl_finished register failed");
-		ret = -EPERM;
-		goto out;
-	}
-
-	if (!hook_trace_android_vh_sched_setaffinity_early) {
-		pr_err("Check trace_android_vh_sched_setaffinity_early register failed");
-		ret = -EPERM;
-		goto out;
-	}
-
-out:
-	return ret;
-}
-
-void cancel_all_delay_work(void)
+static void cancel_all_delay_work(void)
 {
 	int i;
 
@@ -970,7 +941,7 @@ void cancel_all_delay_work(void)
 }
 
 /* Can only use in init stage */
-void init_set_task_affinity_work_list(void)
+static void init_set_task_affinity_work_list(void)
 {
 	int i;
 	for (i = 0; i < MAX_SET_TASK_AFFINITY_WORK_COUNT; i++) {
@@ -979,7 +950,7 @@ void init_set_task_affinity_work_list(void)
 	}
 }
 
-int init_set_task_affinity_wq(void)
+static int init_set_task_affinity_wq(void)
 {
 	int ret = 0;
 
@@ -993,7 +964,7 @@ out:
 	return ret;
 }
 
-void release_set_task_affinity_wq(void)
+static void release_set_task_affinity_wq(void)
 {
 	if (set_task_affinity_wq) {
 		destroy_workqueue(set_task_affinity_wq);
@@ -1001,7 +972,7 @@ void release_set_task_affinity_wq(void)
 	}
 }
 
-void inline init_target_policy_list(void)
+static inline void init_target_policy_list(void)
 {
 	int i;
 	cpumask_t all_mask = CPU_MASK_ALL;
@@ -1017,7 +988,7 @@ void inline init_target_policy_list(void)
 	unlock_target_info();
 }
 
-void inline init_target_pid(void)
+static inline void init_target_pid(void)
 {
 	lock_target_info();
 	target_pid = 0;
@@ -1025,7 +996,7 @@ void inline init_target_pid(void)
 }
 
 /* init pid and policy list */
-void init_target_info_value(void)
+static void init_target_info_value(void)
 {
 	atomic_set(&target_info_sufficient, DISABLE);
 
@@ -1033,7 +1004,7 @@ void init_target_info_value(void)
 	init_target_policy_list();
 }
 
-void reset_target_info_and_work(void)
+static void reset_target_info_and_work(void)
 {
 	pr_info("Reset target information and work");
 	init_target_info_value();
@@ -1053,12 +1024,6 @@ int nt_named_thread_affinity_init(void)
 	if (ret) {
 		pr_err("Failed to init set_task_affinity_wq");
 		goto out;
-	}
-
-	ret = check_vendor_hooks();
-	if (ret) {
-		pr_err("Failed to register vendor hooks");
-		goto clean_wq;
 	}
 
 	ret = create_nt_named_thread_affinity_proc_node();
