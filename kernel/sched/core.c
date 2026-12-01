@@ -31,6 +31,8 @@
 #undef CREATE_TRACE_POINTS
 #include <trace/hooks/sched.h>
 
+#include <linux/nothing_named_thread_affinity.h>
+
 #include "sched.h"
 
 #include "pelt.h"
@@ -7901,6 +7903,10 @@ long sched_setaffinity(pid_t pid, const struct cpumask *in_mask)
 	 * ignore the setaffinity request so that it can't sabotage itself.
 	 */
 	if (task_is_unity_game(p))
+		goto out_put_task;
+
+	/* Named-thread affinity policy: ignore requests for managed threads */
+	if (nt_named_thread_affinity_skip_setaffinity(p, in_mask))
 		goto out_put_task;
 
 	if (p->flags & PF_NO_SETAFFINITY) {
