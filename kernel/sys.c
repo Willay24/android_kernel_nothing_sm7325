@@ -77,6 +77,7 @@
 #include "uid16.h"
 
 #include <trace/hooks/sys.h>
+#include <linux/nothing_named_thread_affinity.h>
 
 #ifndef SET_UNALIGN_CTL
 # define SET_UNALIGN_CTL(a, b)	(-EINVAL)
@@ -2742,6 +2743,7 @@ SYSCALL_DEFINE5(prctl, int, option, unsigned long, arg2, unsigned long, arg3,
 		break;
 	}
 	trace_android_vh_syscall_prctl_finished(option, me);
+	nt_named_thread_affinity_on_prctl(option, me);
 	return error;
 }
 
