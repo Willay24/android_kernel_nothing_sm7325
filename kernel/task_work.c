@@ -148,3 +148,38 @@ void task_work_run(void)
 		} while (work);
 	}
 }
+
+/**
+ * task_work_notify_signal - ask @task to notice its pending task_work
+ * @task: the task to notify
+ *
+ * Same notification as the TWA_SIGNAL case of task_work_add().
+ */
+void task_work_notify_signal(struct task_struct *task)
+{
+	set_notify_signal(task);
+}
+
+/**
+ * task_work_run_pending - run current's pending task_work, if any
+ *
+ * Clears a pending TIF_NOTIFY_SIGNAL notification (where the architecture
+ * has it) and runs the queued task_work.
+ *
+ * RETURNS:
+ * true if there was something to run, false otherwise.
+ */
+bool task_work_run_pending(void)
+{
+	bool pending = READ_ONCE(current->task_works);
+
+#ifdef TIF_NOTIFY_SIGNAL
+	pending |= test_thread_flag(TIF_NOTIFY_SIGNAL);
+#endif
+	if (!pending)
+		return false;
+
+	__set_current_state(TASK_RUNNING);
+	tracehook_notify_signal();
+	return true;
+}
