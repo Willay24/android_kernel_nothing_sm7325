@@ -1154,3 +1154,45 @@ bool cpufreq_cpu_dl_bw_exceeded(int cpu, unsigned long bw_min)
 #endif
 
 cpufreq_governor_init(schedutil_gov);
+
+void rfx_get_util_gki510(int cpu, unsigned long boost,
+			 unsigned long *out_util, unsigned long *out_bw_min)
+{
+	unsigned long min, max, util, max_cap;
+
+	max_cap = arch_scale_cpu_capacity(cpu);
+	util = effective_cpu_util(cpu, cpu_util_cfs(cpu), &min, &max);
+	util = max(util, boost);
+
+	if (util > max)
+		util = max;
+	if (util < min)
+		util = min;
+
+	*out_bw_min = cpu_bw_dl(cpu_rq(cpu));
+	*out_util = min(util, max_cap);
+}
+EXPORT_SYMBOL_GPL(rfx_get_util_gki510);
+
+bool rfx_dl_bw_exceeded_gki510(int cpu, unsigned long bw_min)
+{
+	return cpu_bw_dl(cpu_rq(cpu)) > bw_min;
+}
+EXPORT_SYMBOL_GPL(rfx_dl_bw_exceeded_gki510);
+
+int rfx_setattr_sugov_gki510(struct task_struct *t)
+{
+	struct sched_attr attr = {
+		.size		= sizeof(struct sched_attr),
+		.sched_policy	= SCHED_DEADLINE,
+		.sched_flags	= SCHED_FLAG_SUGOV,
+		.sched_nice	= 0,
+		.sched_priority	= 0,
+		.sched_runtime	=  1000000,
+		.sched_deadline = 10000000,
+		.sched_period	= 10000000,
+	};
+
+	return sched_setattr_nocheck(t, &attr);
+}
+EXPORT_SYMBOL_GPL(rfx_setattr_sugov_gki510);

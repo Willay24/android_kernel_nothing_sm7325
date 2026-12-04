@@ -41,6 +41,12 @@ void cpufreq_get_effective_util(int cpu, unsigned long boost,
 				unsigned long *out_bw_max);
 bool cpufreq_cpu_dl_bw_exceeded(int cpu, unsigned long bw_min);
 u64 cpufreq_pelt_decay(u64 val, u64 delta_ns);
+
+struct task_struct;
+void rfx_get_util_gki510(int cpu, unsigned long boost,
+			 unsigned long *out_util, unsigned long *out_bw_min);
+bool rfx_dl_bw_exceeded_gki510(int cpu, unsigned long bw_min);
+int rfx_setattr_sugov_gki510(struct task_struct *t);
 #endif /* CONFIG_CPU_FREQ */
 
 #endif /* _LINUX_SCHED_CPUFREQ_H */
