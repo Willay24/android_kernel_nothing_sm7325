@@ -641,7 +641,9 @@ static struct elevator_type *elevator_get_default(struct request_queue *q)
 	if (q->nr_hw_queues != 1)
 		return NULL;
 
-#ifdef CONFIG_MQ_IOSCHED_SSG
+#if defined(CONFIG_MQ_IOSCHED_DEFAULT_ADIOS)
+	return elevator_get(q, "adios", false);
+#elif defined(CONFIG_MQ_IOSCHED_SSG)
 	return elevator_get(q, "ssg", false);
 #else
 	return elevator_get(q, "mq-deadline", false);
