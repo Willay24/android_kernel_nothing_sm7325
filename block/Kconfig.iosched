@@ -45,6 +45,14 @@ config MQ_IOSCHED_ADIOS
 	  The Adaptive Deadline I/O Scheduler (ADIOS) is a multi-queue I/O
 	  scheduler with learning-based adaptive latency control.
 
+config MQ_IOSCHED_DEFAULT_ADIOS
+	bool "Use ADIOS as the default I/O scheduler"
+	depends on MQ_IOSCHED_ADIOS=y
+	default n
+	help
+	  Select ADIOS instead of SSG or mq-deadline as the default scheduler
+	  for single hardware queue devices. ADIOS must be built in.
+
 config IOSCHED_BFQ
 	tristate "BFQ I/O scheduler"
 	---help---
