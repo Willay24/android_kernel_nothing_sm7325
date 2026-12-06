@@ -423,4 +423,8 @@ extern int __sys_getpeername(int fd, struct sockaddr __user *usockaddr,
 extern int __sys_socketpair(int family, int type, int protocol,
 			    int __user *usockvec);
 extern int __sys_shutdown(int fd, int how);
+extern int __sys_setsockopt(int fd, int level, int optname,
+			    char __user *optval, int optlen);
+extern int __sys_getsockopt(int fd, int level, int optname,
+			    char __user *optval, int __user *optlen);
 #endif /* _LINUX_SOCKET_H */
