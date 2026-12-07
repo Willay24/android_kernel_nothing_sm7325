@@ -2,7 +2,7 @@
 VERSION = 5
 PATCHLEVEL = 4
 SUBLEVEL = 305
-EXTRAVERSION = -openela
+EXTRAVERSION =
 NAME = Kleptomaniac Octopus
 
 # indicate that change "Kbuild: Support nested composite objects" is
@@ -499,8 +499,8 @@ KBUILD_CFLAGS   := -Wall -Wundef -Werror=strict-prototypes -Wno-trigraphs \
 		   -fno-strict-aliasing -fno-common -fshort-wchar -fno-PIE \
 		   -Werror=implicit-function-declaration -Werror=implicit-int \
 		   -Werror=return-type -Wno-format-security -std=gnu11 -pipe -O2 \
-		   -march=armv8.2-a+crypto+crc+lse -mtune=cortex-a75 -falign-functions=32 \
-		   -funroll-loops -mllvm -inline-threshold=500 -fno-unwind-tables -fno-asynchronous-unwind-tables
+		   -falign-functions=32 \
+		   -funroll-loops -fno-unwind-tables -fno-asynchronous-unwind-tables
 KBUILD_CPPFLAGS := -D__KERNEL__
 KBUILD_AFLAGS_KERNEL :=
 KBUILD_CFLAGS_KERNEL :=
@@ -775,17 +775,23 @@ KBUILD_CFLAGS	+= $(call cc-disable-warning, format-truncation)
 KBUILD_CFLAGS	+= $(call cc-disable-warning, format-overflow)
 KBUILD_CFLAGS	+= $(call cc-disable-warning, address)
 KBUILD_CFLAGS	+= $(call cc-disable-warning, address-of-packed-member)
-KBUILD_CFLAGS	+= $(call cc-disable-warning, -Wno-unused-result)
-KBUILD_CFLAGS	+= $(call cc-disable-warning, -Wno-single-bit-bitfield-constant-conversion)
+KBUILD_CFLAGS	+= $(call cc-disable-warning, single-bit-bitfield-constant-conversion)
 KBUILD_CFLAGS 	+= $(call cc-disable-warning, sequence-point)
 KBUILD_CFLAGS	+= $(call cc-disable-warning, sizeof-pointer-memaccess)
 KBUILD_CFLAGS	+= $(call cc-disable-warning, unused-result)
 KBUILD_CFLAGS	+= $(call cc-disable-warning, unused-value)
 
+# NOTE: never mix -march with -mcpu on GCC. GCC emits
+#   "cc1: warning: switch '-mcpu=..' conflicts with '-march=..'"
+# and Kbuild's cc-option/cc-disable-warning probes run with -Werror, so that
+# warning makes EVERY probe evaluated after this point fail silently, dropping
+# -Wno-maybe-uninitialized, -Wno-unused-but-set-variable, -Wno-dangling-pointer...
+# -mcpu=<big>.<little> already implies armv8.2-a (crc, lse); only crypto is extra.
 ifdef CONFIG_CC_IS_CLANG
 MCU_FLAGS := -mcpu=cortex-a55
+KBUILD_CFLAGS += -march=armv8.2-a+crypto+crc+lse -mtune=cortex-a75
 else
-MCU_FLAGS := -mcpu=cortex-a76.cortex-a55
+MCU_FLAGS := -mcpu=cortex-a76.cortex-a55+crypto
 endif
 
 KBUILD_CFLAGS += $(MCU_FLAGS)
@@ -864,7 +870,7 @@ KBUILD_CFLAGS += $(stackp-flags-y)
 
 ifdef CONFIG_CC_IS_CLANG
 KBUILD_CPPFLAGS += -Qunused-arguments
-# The kernel builds with '-std=gnu11' so use of GNU extensions is acceptable.
+KBUILD_CFLAGS += -mllvm -inline-threshold=500
 KBUILD_CFLAGS += -Wno-gnu
 # Quiet clang warning: comparison of unsigned expression < 0 is always false
 KBUILD_CFLAGS += -Wno-tautological-compare
@@ -884,10 +890,9 @@ KBUILD_CFLAGS += $(call cc-disable-warning, undefined-optimized)
 KBUILD_CFLAGS += $(call cc-disable-warning, default-const-init-unsafe)
 else
 
-# Warn about unmarked fall-throughs in switch statement.
-# Disabled for clang while comment to attribute conversion happens and
-# https://github.com/ClangBuiltLinux/linux/issues/636 is discussed.
-KBUILD_CFLAGS += $(call cc-option,-Wimplicit-fallthrough,)
+# Harmless warns but too noisy due to GCC's notorious aggressiveness
+KBUILD_CFLAGS += $(call cc-disable-warning, address)
+KBUILD_CFLAGS += $(call cc-disable-warning, implicit-fallthrough)
 endif
 
 # These warnings generated too much noise in a regular build.
