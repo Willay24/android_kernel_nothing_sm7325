@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# YAKB v2.0 - Yet Another Kernel Builder
-# Original author: cyberknight777 (GPLv3) - https://github.com/cyberknight777/YAKB
-# Customised for: Nothing Phone (1) [Spacewar] - lahaina-qgki
+# Written by: cyberknight777
+# YAKB v2.0
+# Copyright (c) 2022-2023 Cyber Knight <cyberknight755@gmail.com>
 #
 #			GNU GENERAL PUBLIC LICENSE
 #			 Version 3, 29 June 2007
 #
+# Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>
+# Everyone is permitted to copy and distribute verbatim copies
+# of this license document, but changing it is not allowed.
+#
 # Some Placeholders: [!] [*] [✓] [✗]
-
-# ---------------------------------------------------------------------------
-# Device / kernel identity (values taken from build.sh)
-# ---------------------------------------------------------------------------
 
 # Default defconfig to use for builds.
 export CONFIG=phone1_defconfig
@@ -25,20 +25,33 @@ export DEVICE="Nothing Phone (1)"
 # Device codename.
 export CODENAME="spacewar"
 
-# Value passed as TARGET_PRODUCT to kbuild.
+# Target product passed to kbuild.
 export TARGET_PRODUCT="lahaina-qgki"
 
-# Kernel name used for CONFIG_LOCALVERSION (-<name>-<version>) and the zip name.
+# Kernel name used for localversion and zip name.
 export KERNEL_NAME="Spacewar"
 
 # Builder name.
 export BUILDER="Willay24"
 
-# Build user/host shown in `uname -a` (override with env vars if you like).
+# Build user and host.
 export KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-Willay24}"
 export KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-Kali_GNU/Linux-2026.2}"
 
-# Time zone used for build dates / zip names.
+# Set AUTO_BUILD_IDENTITY=1 to use commit hash and branch as user and host.
+if [ "${AUTO_BUILD_IDENTITY:-0}" == 1 ]; then
+	KBUILD_BUILD_USER=$(git rev-parse --short=7 HEAD)
+	KBUILD_BUILD_HOST=$(git symbolic-ref --short -q HEAD || git rev-parse --abbrev-ref HEAD)
+	export KBUILD_BUILD_USER KBUILD_BUILD_HOST
+fi
+
+# Optional build tag for the zip name.
+BUILD_TAG="${BUILD_TAG:-}"
+BUILD_TAG="${BUILD_TAG// /-}"
+BUILD_TAG="${BUILD_TAG//\//-}"
+export BUILD_TAG
+
+# Time zone for build dates.
 export TZ=Europe/Kiev
 
 # Date of build.
@@ -47,7 +60,7 @@ export DATE
 BUILD_TIME=$(date +"%Y%m%d-%H%M")
 export BUILD_TIME
 
-# Kernel repository URL (derived from your git remote, override with REPO_URL=...).
+# Kernel repository URL.
 REPO_URL="${REPO_URL:-$(git config --get remote.origin.url 2>/dev/null |
 	sed -e 's#^git@github.com:#https://github.com/#' -e 's#\.git$##')}"
 export REPO_URL
@@ -59,19 +72,14 @@ export COMMIT_HASH
 # Debug variable to exempt stripping debug symbols from modules.
 export DEBUG=0
 
-# Build status. Run with RELEASE=1 for release builds.
+# Build status. Set 1 for release builds. | Set 0 for bleeding edge builds.
 if [ "${RELEASE}" == 1 ]; then
 	export STATUS="Release"
 else
 	export STATUS="Bleeding-Edge"
 fi
 
-# ---------------------------------------------------------------------------
-# Telegram (credentials come from the environment, never hardcoded)
-#   TOKEN  / TELEGRAM_BOT_TOKEN
-#   CHATID / TELEGRAM_CHAT_ID
-# Notifications are enabled automatically only when both are set.
-# ---------------------------------------------------------------------------
+# Telegram Information. Enabled when TOKEN and CHATID are set.
 TOKEN="${TOKEN:-${TELEGRAM_BOT_TOKEN:-}}"
 CHATID="${CHATID:-${TELEGRAM_CHAT_ID:-}}"
 export TOKEN CHATID
@@ -131,15 +139,11 @@ abort() {
 	exit 1
 }
 
-# ---------------------------------------------------------------------------
-# Common setup
-# ---------------------------------------------------------------------------
-
 # Number of jobs to run.
 PROCS=$(nproc --all)
 export PROCS
 
-# Compiler to use for builds: clang (Neutron Clang) or gcc (cyberknight777 GCC).
+# Compiler to use for builds. [clang|slim|xclang|gcc]
 export COMPILER="${COMPILER:-clang}"
 
 # Common directories setup.
@@ -148,24 +152,48 @@ DIST_DIR="${OUT_DIR}/dist"
 AK3="${KDIR}/anykernel3-${CODENAME}"
 ZIP_DIR="${OUT_DIR}/AnyKernel3"
 
-# AnyKernel3 repo/branch (from build.sh). Override with AK3_URL / AK3_BRANCH
-# e.g. AK3_BRANCH=<your modules branch> if you keep a separate one.
+# AnyKernel3 repository and branch.
 AK3_URL="${AK3_URL:-https://github.com/William24hmar/AnyKernel3.git}"
 AK3_BRANCH="${AK3_BRANCH:-master}"
 
-# Toolchains are kept next to the kernel tree, the same place build.sh uses,
-# so an existing ../Nothing-Built is reused instead of downloaded again.
+# Toolchains directory.
 TC_DIR="${TC_DIR:-$(cd "${KDIR}/.." && pwd)/Nothing-Built}"
 
-# Pinned toolchain releases (from build.sh).
+# Slim LLVM setup.
+SLIM_BASE_URL="https://mirrors.edge.kernel.org/pub/tools/llvm/files"
+SLIM_LLVM_VERSION="${SLIM_LLVM_VERSION:-latest}"
+
+# XClang setup.
+XCLANG_TAG="${XCLANG_TAG:-xclangpolly-thinlto-23.1.5}"
+XCLANG_ASSET="${XCLANG_ASSET:-XClang-23.1.5-Polly.tar.gz}"
+XCLANG_SHA256="${XCLANG_SHA256:-959011d525fa81571bdd54938114063243522bfb3f2d6d5727fa6c5c01ca6344}"
+
+# Set USE_CCACHE=1 to use ccache.
+CCACHE_PREFIX=""
+if [ "${USE_CCACHE:-0}" == 1 ]; then
+	if hash ccache 2>/dev/null; then
+		CCACHE_PREFIX="ccache "
+	else
+		echo -e "\e[1;93m[!] USE_CCACHE=1 but ccache is not installed, continuing without it.\e[0m"
+	fi
+fi
+
+# Neutron Clang setup.
 NEUTRON_RELEASE="06092026"
 NEUTRON_SHA256="531083928c8e37f6b31e324dbfd0b5a8323f989b1c57ff2c1368b889b5b1bd30"
+
+# Eva GCC setup.
+EVA_RELEASE="15112026"
+EVA_SHA256="73af7eb159aae5974811f719a868d502b34c9a391f66e33f539f3324242cee5b"
 
 # Kernel build outputs.
 IMAGE="${OUT_DIR}/arch/arm64/boot/Image"
 BOOT_DIR="${OUT_DIR}/arch/arm64/boot"
 
-# Modules that must live in vendor_ramdisk (everything else goes to vendor_dlkm).
+# vendor_dlkm packaging files directory.
+DLKM_SRC="${KDIR}/scripts/dlkm"
+
+# vendor_ramdisk modules setup. Everything else goes to vendor_dlkm.
 VENDOR_RAMDISK_MODULES=(
 	fts_tp.ko
 	q6_pdr_dlkm.ko
@@ -175,20 +203,19 @@ VENDOR_RAMDISK_MODULES=(
 	adsp_loader_dlkm.ko
 )
 
-# Modules removed from modules.load and blocklisted in vendor_dlkm.
+# vendor_dlkm blocklisted modules setup.
 BLOCKLIST_MODULES=(hlcan slcan can327 8188eu 88XXau 8814au)
 
 # Requirements
 if [ "${CI:-0}" != 1 ]; then
-	if ! hash make curl git zip find tar zstd 2>/dev/null; then
-		abort "Failed to find make, curl, git, zip, find, tar and zstd!"
+	if ! hash make curl git zip find tar zstd xz 2>/dev/null; then
+		abort "Failed to find make, curl, git, zip, find, tar, zstd and xz!"
 	fi
 fi
 
-# A function to download + verify + install a toolchain.
-# usage: fetch_toolchain <dirname> <release> <sha256> <base-url> <asset> <probe-binary> [tar-flags]
+# A function to download and verify a toolchain.
 fetch_toolchain() {
-	local name="$1" release="$2" sha="$3" url="$4" asset="$5" probe="$6" tarflag="${7:-}"
+	local name="$1" release="$2" sha="$3" url="$4" asset="$5" probe="$6" tarflag="${7:-}" strip="${8:-1}"
 	local dest="${TC_DIR}/${name}" stage
 
 	if [ -x "${dest}/bin/${probe}" ] && [ "$(cat "${dest}/.release" 2>/dev/null)" = "${release}" ]; then
@@ -215,7 +242,7 @@ fetch_toolchain() {
 		return 1
 	}
 	# shellcheck disable=SC2086
-	tar ${tarflag} -xf "${stage}/${asset}" -C "${stage}/install" --strip-components=1 &&
+	tar ${tarflag} -xf "${stage}/${asset}" -C "${stage}/install" --strip-components="${strip}" &&
 		[ -x "${stage}/install/bin/${probe}" ] || {
 		echo -e "\e[1;31m[✗] Failed to extract or validate ${name}!\e[0m"
 		rm -rf "${stage}"
@@ -226,7 +253,6 @@ fetch_toolchain() {
 		return 1
 	}
 
-	# Keep the existing toolchain until the replacement is in place.
 	[ ! -e "${dest}" ] || mv "${dest}" "${stage}/previous" || {
 		rm -rf "${stage}"
 		return 1
@@ -240,7 +266,100 @@ fetch_toolchain() {
 	echo -e "\n\e[1;32m[✓] ${name} ${release} is ready! \e[0m"
 }
 
-# Arguments common to both compilers.
+# A function to resolve the Slim LLVM version.
+resolve_slim_version() {
+	local req="${SLIM_LLVM_VERSION}" available
+	req=$(echo "${req}" | xargs)
+	req="${req#llvm-}"
+	req="${req#v}"
+
+	if [[ ${req} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+		SLIM_VER="${req}"
+		return 0
+	fi
+	if [ -n "${req}" ] && [ "${req,,}" != "latest" ]; then
+		echo -e "\e[1;31m[✗] Invalid Slim LLVM version '${req}' (use x.y.z or latest)!\e[0m"
+		return 1
+	fi
+
+	available=$(curl -fsSL --retry 3 "${SLIM_BASE_URL}/" |
+		grep -oE 'llvm-[0-9]+\.[0-9]+\.[0-9]+-x86_64\.tar\.xz' |
+		sed -E 's/^llvm-(.*)-x86_64\.tar\.xz$/\1/' | sort -uV)
+	[ -n "${available}" ] || {
+		echo -e "\e[1;31m[✗] Could not list Slim LLVM versions from ${SLIM_BASE_URL}/\e[0m"
+		return 1
+	}
+	SLIM_VER=$(printf '%s\n' "${available}" | tail -n 1)
+}
+
+# A function to download and verify Slim LLVM.
+fetch_slim_llvm() {
+	resolve_slim_version || return 1
+	local name="llvm-${SLIM_VER}-x86_64"
+	local dl="${TC_DIR}/downloads"
+	local tarball="${dl}/${name}.tar.xz"
+	local stage sums expected actual
+
+	[ -x "${TC_DIR}/${name}/bin/clang" ] && return 0
+
+	mkdir -p "${dl}" || return 1
+	if [ ! -f "${tarball}" ]; then
+		echo -e "\n\e[1;93m[*] Downloading Slim LLVM ${SLIM_VER}! \e[0m"
+		curl -fL --retry 3 "${SLIM_BASE_URL}/${name}.tar.xz" -o "${tarball}.part" || {
+			rm -f "${tarball}.part"
+			return 1
+		}
+		mv "${tarball}.part" "${tarball}" || return 1
+	else
+		echo -e "\n\e[1;93m[*] Using cached Slim LLVM ${SLIM_VER} tarball! \e[0m"
+	fi
+
+	sums=$(curl -fsSL --retry 3 "${SLIM_BASE_URL}/sha256sums.asc" 2>/dev/null)
+	expected=$(printf '%s\n' "${sums}" | awk -v f="${name}.tar.xz" '$2==f {print $1; exit}')
+	if [ -n "${expected}" ]; then
+		actual=$(sha256sum "${tarball}" | cut -d' ' -f1)
+		if [ "${expected}" != "${actual}" ]; then
+			echo -e "\e[1;31m[✗] Slim LLVM tarball checksum mismatch!\e[0m"
+			rm -f "${tarball}"
+			return 1
+		fi
+	else
+		echo -e "\e[1;93m[!] No published checksum found for ${name}.tar.xz, skipping verification.\e[0m"
+	fi
+
+	stage=$(mktemp -d "${TC_DIR}/.slim.XXXXXX") || return 1
+	tar -xJf "${tarball}" -C "${stage}" && [ -x "${stage}/${name}/bin/clang" ] || {
+		echo -e "\e[1;31m[✗] Failed to extract or validate Slim LLVM!\e[0m"
+		rm -rf "${stage}"
+		return 1
+	}
+	mv "${stage}/${name}" "${TC_DIR}/${name}" || {
+		rm -rf "${stage}"
+		return 1
+	}
+	rm -rf "${stage}"
+	echo -e "\n\e[1;32m[✓] Slim LLVM ${SLIM_VER} is ready! \e[0m"
+}
+
+# A function to check if a clang toolchain runs on this system.
+check_llvm_runs() {
+	local bindir="${1}/bin" label="${2}" tool missing=""
+	for tool in clang ld.lld; do
+		[ -x "${bindir}/${tool}" ] || continue
+		if ! "${bindir}/${tool}" --version >/dev/null 2>&1; then
+			missing=$(ldd "${bindir}/${tool}" 2>/dev/null | awk '/not found/ {print $1}' | sort -u | tr '\n' ' ')
+			echo -e "\e[1;31m[✗] ${label}: ${tool} cannot run on this system.\e[0m"
+			[ -n "${missing}" ] && echo -e "\e[1;31m    Missing shared libraries: ${missing}\e[0m"
+			if [[ ${missing} == *libxml2.so.2* ]]; then
+				echo -e "\e[1;31m    libxml2.so.2 ships with Ubuntu 24.04 (package 'libxml2'); Ubuntu 26.04 only has libxml2.so.16.\e[0m"
+				echo -e "\e[1;31m    On GitHub Actions use 'runs-on: ubuntu-24.04' instead of 'ubuntu-latest'.\e[0m"
+			fi
+			return 1
+		fi
+	done
+}
+
+# Common make arguments.
 MAKE=(
 	O="${OUT_DIR}"
 	ARCH=arm64
@@ -253,25 +372,27 @@ MAKE=(
 )
 
 if [[ ${COMPILER} == gcc ]]; then
-	# cyberknight777's GCC toolchains (arm64 + arm), cloned next to the kernel tree.
-	if [ ! -d "${KDIR}/${COMPILER}64" ]; then
-		git clone https://github.com/cyberknight777/gcc-arm64 --depth=1 ${COMPILER}64 ||
-			abort "Failed to download GCC64 toolchain!"
-	fi
+	hash arm-linux-gnueabi-gcc 2>/dev/null ||
+		abort "arm-linux-gnueabi-gcc not found! Install gcc-arm-linux-gnueabi (32-bit compat vDSO)."
 
-	if [ ! -d "${KDIR}/${COMPILER}32" ]; then
-		git clone https://github.com/cyberknight777/gcc-arm --depth=1 ${COMPILER}32 ||
-			abort "Failed to download GCC32 toolchain!"
-	fi
+	fetch_toolchain EVA "${EVA_RELEASE}" "${EVA_SHA256}" \
+		"https://github.com/mvaisakh/gcc-build/releases/download/${EVA_RELEASE}" \
+		"eva-gcc-arm64-${EVA_RELEASE}.xz" aarch64-elf-gcc "" 1 || abort "Failed to set up Eva GCC!"
 
-	KBUILD_COMPILER_STRING=$("${KDIR}"/${COMPILER}64/bin/aarch64-elf-gcc --version | head -n 1)
+	export PATH="${TC_DIR}/EVA/bin:${PATH}"
+	[ "$(aarch64-elf-gcc -dumpmachine 2>/dev/null)" = "aarch64-elf" ] ||
+		abort "Eva GCC cannot run on this system (aarch64-elf-gcc -dumpmachine failed)!"
+
+	export CROSS_COMPILE="aarch64-elf-"
+	export CROSS_COMPILE_ARM32="arm-linux-gnueabi-"
+
+	KBUILD_COMPILER_STRING=$(aarch64-elf-gcc --version | head -n 1)
 	export KBUILD_COMPILER_STRING
-	export PATH="${KDIR}"/"${COMPILER}"32/bin:"${KDIR}"/"${COMPILER}"64/bin:/usr/bin/:"${PATH}"
-	LINKER="${KDIR}/${COMPILER}64/bin/aarch64-elf-ld"
+	LINKER="${TC_DIR}/EVA/bin/aarch64-elf-ld"
 	MAKE+=(
 		KBUILD_COMPILER_STRING="${KBUILD_COMPILER_STRING}"
 		CROSS_COMPILE=aarch64-elf-
-		CROSS_COMPILE_ARM32=arm-eabi-
+		CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 		CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
 		LD="${LINKER}"
 		HOSTLD=aarch64-elf-ld
@@ -280,18 +401,22 @@ if [[ ${COMPILER} == gcc ]]; then
 		NM=aarch64-elf-nm
 		OBJDUMP=aarch64-elf-objdump
 		OBJCOPY=aarch64-elf-objcopy
-		CC=aarch64-elf-gcc
+		CC="${CCACHE_PREFIX}aarch64-elf-gcc"
 		GCC_LTO=1
 		GRAPHITE=1
 	)
 
 elif [[ ${COMPILER} == clang ]]; then
-	# Neutron Clang
 	fetch_toolchain NEUTRON "${NEUTRON_RELEASE}" "${NEUTRON_SHA256}" \
 		"https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/${NEUTRON_RELEASE}" \
 		"neutron-clang-${NEUTRON_RELEASE}.tar.zst" clang --zstd || abort "Failed to set up Neutron Clang!"
 
 	export PATH="${TC_DIR}/NEUTRON/bin:${PATH}"
+	check_llvm_runs "${TC_DIR}/NEUTRON" "Neutron Clang" || abort "Neutron Clang cannot run on this system!"
+
+	export CLANG_TRIPLE="aarch64-linux-gnu-"
+	export CROSS_COMPILE="aarch64-linux-gnu-"
+	export CROSS_COMPILE_ARM32="arm-linux-gnueabi-"
 
 	KBUILD_COMPILER_STRING=$(clang -v 2>&1 | head -n 1 | sed 's/(https..*//' | sed 's/ version//')
 	export KBUILD_COMPILER_STRING
@@ -300,15 +425,60 @@ elif [[ ${COMPILER} == clang ]]; then
 		KBUILD_COMPILER_STRING="${KBUILD_COMPILER_STRING}"
 		LLVM=1
 		LLVM_IAS=1
-		CC=clang
+		CC="${CCACHE_PREFIX}clang"
 		HOSTLD=ld.lld
 		CROSS_COMPILE=aarch64-linux-gnu-
 		CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 		CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
 		CLANG_TRIPLE=aarch64-linux-gnu-
 	)
+elif [[ ${COMPILER} == slim || ${COMPILER} == xclang ]]; then
+	if [[ ${COMPILER} == slim ]]; then
+		fetch_slim_llvm || abort "Failed to set up Slim LLVM!"
+		LLVM_DIR="${TC_DIR}/llvm-${SLIM_VER}-x86_64"
+	else
+		fetch_toolchain XCLANG "${XCLANG_TAG}" "${XCLANG_SHA256}" \
+			"https://github.com/Steambot12/XClang-Binaries/releases/download/${XCLANG_TAG}" \
+			"${XCLANG_ASSET}" clang "" 0 || abort "Failed to set up XClang!"
+		LLVM_DIR="${TC_DIR}/XCLANG"
+	fi
+	export PATH="${LLVM_DIR}/bin:${PATH}"
+	check_llvm_runs "${LLVM_DIR}" "${COMPILER}" || abort "The ${COMPILER} toolchain cannot run on this system!"
+
+	KBUILD_COMPILER_STRING=$(clang -v 2>&1 | head -n 1 | sed 's/(https..*//' | sed 's/ version//')
+	export KBUILD_COMPILER_STRING
+	LINKER="${LLVM_DIR}/bin/ld.lld"
+	MAKE+=(KBUILD_COMPILER_STRING="${KBUILD_COMPILER_STRING}")
+	if [[ ${COMPILER} == slim ]]; then
+		MAKE+=(
+			LLVM=1
+			LLVM_IAS=1
+			CC="${CCACHE_PREFIX}clang"
+			AR=llvm-ar
+			NM=llvm-nm
+			LD="ld.lld -S"
+			OBJCOPY=llvm-objcopy
+			OBJDUMP=llvm-objdump
+			STRIP=llvm-strip
+			CLANG_TRIPLE=aarch64-linux-gnu-
+			CROSS_COMPILE=aarch64-linux-gnu-
+			CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+			CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+		)
+	else
+		MAKE+=(
+			CC="${CCACHE_PREFIX}clang"
+			LD=ld.lld
+			AR=llvm-ar
+			NM=llvm-nm
+			OBJCOPY=llvm-objcopy
+			OBJDUMP=llvm-objdump
+			STRIP=llvm-strip
+			CROSS_COMPILE=aarch64-linux-gnu-
+		)
+	fi
 else
-	abort "Unknown COMPILER '${COMPILER}'! Use COMPILER=clang or COMPILER=gcc."
+	abort "Unknown COMPILER '${COMPILER}'! Use COMPILER=clang, COMPILER=slim, COMPILER=xclang or COMPILER=gcc."
 fi
 
 if [ ! -d "${AK3}" ]; then
@@ -316,7 +486,6 @@ if [ ! -d "${AK3}" ]; then
 		abort "Failed to download AnyKernel3!"
 fi
 
-# 'version' file: holds the release name and build number.
 if [ ! -f "${KDIR}/version" ]; then
 	printf 'ver=r1\nnum=1\n' >"${KDIR}/version"
 	echo -e "\n\e[1;93m[!] No 'version' file found, created a default one (ver=r1, num=1).\e[0m"
@@ -326,17 +495,13 @@ KBUILD_BUILD_VERSION=$(grep '^num=' version | cut -d= -f2)
 export KBUILD_BUILD_VERSION
 VERSION=$(grep '^ver=' version | cut -d= -f2)
 kver="${KBUILD_BUILD_VERSION}"
-zipn="${KERNEL_NAME}-${VERSION}-${BUILD_TIME}"
+zipn="${KERNEL_NAME}${BUILD_TAG:+-${BUILD_TAG}}-${VERSION}-${BUILD_TIME}"
 
 # A function to exit on SIGINT.
 exit_on_signal_SIGINT() {
 	abort "Operation cancelled by user!"
 }
 trap exit_on_signal_SIGINT SIGINT
-
-# ---------------------------------------------------------------------------
-# Functions
-# ---------------------------------------------------------------------------
 
 # A function to clean kernel source prior building.
 clean() {
@@ -346,16 +511,28 @@ clean() {
 	echo -e "\n\e[1;32m[✓] Removed ${OUT_DIR}! \e[0m"
 }
 
-# A function to generate out/.config from the defconfig (does NOT touch the source tree).
-mkcfg() {
+# A function to generate .config from the defconfig.
+genconfig() {
 	mkdir -p "${DIST_DIR}" || abort "Failed to create distribution output directory!"
 	echo -e "\n\e[1;93m[*] Generating .config from ${CONFIG}! \e[0m"
 	make "${MAKE[@]}" "${CONFIG}" || abort "Failed to generate .config from ${CONFIG}!"
 }
 
-# A function to regenerate the defconfig (minimal savedefconfig written back to the tree).
+# A function to generate .config with compiler specific tweaks.
+mkcfg() {
+	genconfig
+	if [[ ${COMPILER} == slim ]]; then
+		echo -e "\n\e[1;93m[*] Slim LLVM has no 32-bit target, disabling COMPAT_VDSO and THUMB2_COMPAT_VDSO! \e[0m"
+		"${KDIR}"/scripts/config --file "${OUT_DIR}/.config" \
+			--disable COMPAT_VDSO \
+			--disable THUMB2_COMPAT_VDSO || abort "Failed to disable the compat vDSO!"
+		make "${MAKE[@]}" olddefconfig || abort "Failed to refresh .config after tweaks!"
+	fi
+}
+
+# A function to regenerate defconfig.
 rgn() {
-	mkcfg
+	genconfig
 	echo -e "\n\e[1;93m[*] Regenerating defconfig! \e[0m"
 	make "${MAKE[@]}" savedefconfig || abort "Failed to run 'make savedefconfig'!"
 	cp "${OUT_DIR}"/defconfig "${KDIR}"/arch/arm64/configs/"${CONFIG}" ||
@@ -365,7 +542,7 @@ rgn() {
 
 # A function to open a menu based program to update current config.
 mcfg() {
-	mkcfg
+	genconfig
 	echo -e "\n\e[1;93m[*] Making menuconfig! \e[0m"
 	make "${MAKE[@]}" menuconfig || abort "Failed to run 'make menuconfig'!"
 	make "${MAKE[@]}" savedefconfig || abort "Failed to run 'make savedefconfig'!"
@@ -374,7 +551,7 @@ mcfg() {
 	echo -e "\n\e[1;32m[✓] Saved modifications! \e[0m"
 }
 
-# KernelSU's preinit runner needs sanitised UAPI headers.
+# A function to prepare UAPI headers for KernelSU.
 ksu_headers() {
 	grep -q '^CONFIG_KSU=[ym]$' "${OUT_DIR}/.config" || return 0
 	echo -e "\n\e[1;93m[*] Preparing UAPI headers for KernelSU preinit! \e[0m"
@@ -383,7 +560,7 @@ ksu_headers() {
 		abort "KernelSU preinit UAPI headers were not generated!"
 }
 
-# Concatenate every built .dtb into a single blob.
+# A function to link all dtb files into one.
 link_dtbs() {
 	echo -e "\n\e[1;93m[*] Linking all dtb files! \e[0m"
 	mkdir -p "${BOOT_DIR}"
@@ -393,7 +570,7 @@ link_dtbs() {
 	echo -e "\n\e[1;32m[✓] Linked dtb files! \e[0m"
 }
 
-# Copy a built file into DIST_DIR (mandatory = 1 aborts when missing, otherwise only warns).
+# A function to copy built files to the dist directory.
 dist_copy() {
 	if [ -f "${1}" ]; then
 		cp -p "${1}" "${DIST_DIR}"/ || abort "Failed to copy $(basename "${1}")!"
@@ -431,6 +608,7 @@ img() {
 	rc=${PIPESTATUS[0]}
 	BUILD_END=$(date +"%s")
 	DIFF=$((BUILD_END - BUILD_START))
+	[ -n "${CCACHE_PREFIX}" ] && ccache -s
 	if [ "${rc}" -eq 0 ] && [ -f "${IMAGE}" ]; then
 		if [[ ${TGI} == "1" ]]; then
 			tg "*Kernel built after $((DIFF / 60)) minute(s) and $((DIFF % 60)) second(s)*!"
@@ -463,7 +641,7 @@ dtb() {
 	echo -e "\n\e[1;32m[✓] Copied DTBS and DTBO images! \e[0m"
 }
 
-# A function to build + install kernel modules (only when CONFIG_MODULES=y).
+# A function to build and install modules.
 mod() {
 	if [[ ${TGI} == "1" ]]; then
 		tg "*Building modules!*"
@@ -499,10 +677,10 @@ hdr() {
 	echo -e "\n\e[1;32m[✓] Built UAPI kernel headers! \e[0m"
 }
 
-# A function to modify LTO mode (Clang only).
+# A function to modify LTO mode. [thin|full] ThinLTO, FullLTO.
 lto() {
-	if [[ ${COMPILER} != clang ]]; then
-		abort "LTO mode can only be modified when COMPILER=clang!"
+	if [[ ${COMPILER} == gcc ]]; then
+		abort "LTO mode can only be modified with a clang-based COMPILER (clang, slim or xclang)!"
 	fi
 	if ! grep -qs "config LTO_CLANG_THIN" "${KDIR}/arch/Kconfig" "${KDIR}/init/Kconfig"; then
 		abort "This kernel has no LTO_CLANG_THIN/LTO_CLANG_FULL options (older 5.4 trees use CONFIG_THINLTO)!"
@@ -525,7 +703,30 @@ lto() {
 	echo -e "\n\e[1;32m[✓] Modified LTO mode to ${1}! \e[0m"
 }
 
-# A sub-function that stages modules into vendor_ramdisk / vendor_dlkm.img inside ${ZIP_DIR}.
+# A function to create the vendor_dlkm image.
+mk_dlkm_image() {
+	local fk=()
+	if [ "$(id -u)" -ne 0 ]; then
+		if hash fakeroot 2>/dev/null; then
+			fk=(fakeroot --)
+		else
+			echo -e "\e[1;93m[!] fakeroot not found: files in vendor_dlkm.img will keep your uid/gid (install 'fakeroot').\e[0m"
+		fi
+	fi
+
+	dd if=/dev/zero of="${2}" bs=1M count=512 status=none || return 1
+	"${fk[@]}" bash -c '
+		set -e
+		[ -n "$3" ] && export MKE2FS_CONFIG="$3"
+		chown -R 0:0 "$1" 2>/dev/null || true
+		mke2fs -F -t ext4 -b 4096 -I 256 -L vendor_dlkm -O ^has_journal \
+			-E root_owner=0:0 -d "$1" "$2"
+	' _ "${1}" "${2}" "${3:-}" || return 1
+	e2fsck -fy "${2}" || true
+	resize2fs -M "${2}" || return 1
+}
+
+# A sub-function to pack modules for vendor_ramdisk and vendor_dlkm.
 pack_modules() {
 	local MI="${OUT_DIR}/modules_inst"
 	local RD="${ZIP_DIR}/vendor_ramdisk/lib/modules"
@@ -534,7 +735,7 @@ pack_modules() {
 	local MODULE_DIR="${TEMP_DIR}/lib/modules"
 	local m path cfg dep mod_inst_path blk_re
 
-	# ---- vendor_ramdisk modules ----
+	# vendor_ramdisk modules.
 	echo -e "\n\e[1;93m[*] Copying ${#VENDOR_RAMDISK_MODULES[@]} specific modules to vendor_ramdisk! \e[0m"
 	mkdir -p "${RD}" || abort "Failed to create vendor_ramdisk module directory!"
 	for m in "${VENDOR_RAMDISK_MODULES[@]}"; do
@@ -546,7 +747,7 @@ pack_modules() {
 		fi
 	done
 
-	# ---- vendor_dlkm configs ----
+	# vendor_dlkm configs.
 	echo -e "\n\e[1;93m[*] Copying modules and configs to vendor_dlkm! \e[0m"
 	mkdir -p "${DL}" || abort "Failed to create vendor_dlkm module directory!"
 	for cfg in modules.alias modules.dep modules.softdep; do
@@ -574,7 +775,7 @@ pack_modules() {
 		echo -e "  \e[1;31m- Missing modules.order (cannot create modules.load)\e[0m"
 	fi
 
-	# ---- vendor_dlkm.img ----
+	# vendor_dlkm image.
 	echo -e "\n\e[1;93m[*] Creating vendor_dlkm.img! \e[0m"
 	rm -rf "${TEMP_DIR}"
 	mkdir -p "${MODULE_DIR}" || abort "Failed to create vendor_dlkm staging directory!"
@@ -587,10 +788,24 @@ pack_modules() {
 		echo -e "  \e[1;35m~ wlan.ko not found, skipping rename\e[0m"
 	fi
 
-	# Extra vendor_dlkm files shipped by AnyKernel3 (etc/lib).
-	if [ -d "${ZIP_DIR}/vendor_dlkm/etc" ]; then
+	# vendor_dlkm etc files.
+	if [ -d "${DLKM_SRC}/etc" ]; then
+		echo -e "  \e[1;32m+ etc/ from ${DLKM_SRC}/etc\e[0m"
 		mkdir -p "${TEMP_DIR}/etc"
-		cp -r "${ZIP_DIR}/vendor_dlkm/etc/"* "${TEMP_DIR}/etc/"
+		cp -r "${DLKM_SRC}/etc/." "${TEMP_DIR}/etc/"
+	elif [ -d "${ZIP_DIR}/vendor_dlkm/etc" ]; then
+		echo -e "  \e[1;35m~ scripts/dlkm/etc missing, using AnyKernel3's vendor_dlkm/etc\e[0m"
+		mkdir -p "${TEMP_DIR}/etc"
+		cp -r "${ZIP_DIR}/vendor_dlkm/etc/." "${TEMP_DIR}/etc/"
+	else
+		echo -e "  \e[1;35m~ no vendor_dlkm /etc files found, image will only contain lib/modules\e[0m"
+	fi
+	# Update build date in build.prop.
+	if [ -f "${TEMP_DIR}/etc/build.prop" ]; then
+		sed -i \
+			-e "s|^ro.vendor_dlkm.build.date=.*|ro.vendor_dlkm.build.date=$(date -u '+%a %b %d %H:%M:%S UTC %Y')|" \
+			-e "s|^ro.vendor_dlkm.build.date.utc=.*|ro.vendor_dlkm.build.date.utc=$(date -u +%s)|" \
+			"${TEMP_DIR}/etc/build.prop"
 	fi
 	if [ -d "${ZIP_DIR}/vendor_dlkm/lib" ]; then
 		mkdir -p "${TEMP_DIR}/lib"
@@ -598,13 +813,13 @@ pack_modules() {
 	fi
 	rm -f "${TEMP_DIR}/lib/placeholder"
 
-	# Fix paths in modules.dep for mounting in /vendor.
+	# Fix module paths in modules.dep.
 	if [ -f "${MODULE_DIR}/modules.dep" ]; then
 		sed -i 's/wlan.ko/qca_cld3_wlan.ko/g' "${MODULE_DIR}/modules.dep"
 		sed -i 's@\(^kernel/[^: ]*/\)\([^: ]*\.ko\)@/vendor/lib/modules/\2@g' "${MODULE_DIR}/modules.dep"
 	fi
 
-	# modules.blocklist
+	# modules.blocklist.
 	{
 		echo "# The module will be loaded from the target RC after"
 		echo "# cold boot calibration."
@@ -615,14 +830,17 @@ pack_modules() {
 	} >"${MODULE_DIR}/modules.blocklist"
 	echo -e "  \e[1;32m+ modules.blocklist\e[0m"
 
-	# Create vendor_dlkm.img (ext4), then shrink it.
-	dd if=/dev/zero of="${ZIP_DIR}/vendor_dlkm.img" bs=1M count=512 status=none ||
-		abort "Failed to allocate vendor_dlkm.img!"
-	mke2fs -F -O "extent,huge_file" -T largefile -L vendor_dlkm \
-		-d "${TEMP_DIR}" "${ZIP_DIR}/vendor_dlkm.img" ||
+	# Create vendor_dlkm.img.
+	local mke2fs_conf=""
+	if [ -f "${DLKM_SRC}/mke2fs.conf" ]; then
+		mke2fs_conf="${DLKM_SRC}/mke2fs.conf"
+		echo -e "  \e[1;32m+ using ${mke2fs_conf}\e[0m"
+	else
+		echo -e "  \e[1;35m~ scripts/dlkm/mke2fs.conf missing, using the system default\e[0m"
+	fi
+	mk_dlkm_image "${TEMP_DIR}" "${ZIP_DIR}/vendor_dlkm.img" "${mke2fs_conf}" ||
 		abort "Failed to create vendor_dlkm.img!"
-	e2fsck -fy "${ZIP_DIR}/vendor_dlkm.img" || true
-	resize2fs -M "${ZIP_DIR}/vendor_dlkm.img" || abort "Failed to shrink vendor_dlkm.img!"
+	cp -p "${ZIP_DIR}/vendor_dlkm.img" "${DIST_DIR}"/ || abort "Failed to copy vendor_dlkm.img to ${DIST_DIR}!"
 
 	rm -rf "${TEMP_DIR}" "${ZIP_DIR}/vendor_dlkm"
 	echo -e "\n\e[1;32m[✓] Created vendor_dlkm.img! \e[0m"
@@ -638,7 +856,6 @@ mkzip() {
 	[ -f "${DIST_DIR}/Image" ] || abort "Missing ${DIST_DIR}/Image! Run 'img' first."
 	[ -f "${DIST_DIR}/dtb" ] || abort "Missing ${DIST_DIR}/dtb! Run 'img' or 'dtb' first."
 
-	# Work on a throw-away copy so the AnyKernel3 clone stays pristine.
 	rm -rf "${ZIP_DIR}"
 	cp -r "${AK3}" "${ZIP_DIR}" || abort "Failed to stage AnyKernel3 directory!"
 	rm -rf "${ZIP_DIR}/.git"
@@ -672,6 +889,163 @@ mkzip() {
 
 	if [[ ${TGI} == "1" ]]; then
 		tgs "${DIST_DIR}/${zipn}.zip" "*#${kver} ${KBUILD_COMPILER_STRING}*"
+	fi
+
+	# Send changelog when SEND_CHANGELOG=1.
+	if [[ ${SEND_CHANGELOG:-0} == "1" ]]; then
+		mkchangelog
+	fi
+}
+
+# A function to send HTML formatted message(s) via Telegram's BOT api.
+tg_html() {
+	local response plain
+	response=$(curl -sS -X POST "https://api.telegram.org/bot${TOKEN}/sendMessage" \
+		-d chat_id="${CHATID}" \
+		-d parse_mode=HTML \
+		-d disable_web_page_preview=true \
+		--data-urlencode "text=$1")
+	echo "${response}" | grep -q '"ok":true' && return 0
+
+	plain=$(printf '%s' "$1" | sed -e 's/<[^>]*>//g' -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g')
+	response=$(curl -sS -X POST "https://api.telegram.org/bot${TOKEN}/sendMessage" \
+		-d chat_id="${CHATID}" \
+		-d disable_web_page_preview=true \
+		--data-urlencode "text=${plain}")
+	if ! echo "${response}" | grep -q '"ok":true'; then
+		local err
+		err=$(echo "${response}" | sed -n 's/.*"description":"\([^"]*\)".*/\1/p')
+		echo -e "\n\e[1;31m[✗] tg_html(): Failed to send message: ${err:-Unknown error}\e[0m" >&2
+		return 1
+	fi
+}
+
+# A function to generate a changelog and send it via Telegram.
+mkchangelog() {
+	local days="${CHANGELOG_DAYS:-5}" header="${CHANGELOG_HEADER:-Changelog}"
+	local title="${CHANGELOG_TITLE:-Nothing Phone 1 Kernel}"
+	local n_merges="${CHANGELOG_N_MERGES:-0}" n_backport="${CHANGELOG_N_BACKPORT:-6}"
+	local n_techpack="${CHANGELOG_N_TECHPACK:-5}" n_drivers="${CHANGELOG_N_DRIVERS:-4}"
+	local hashes="${CHANGELOG_HASH:-1}" techpack="${CHANGELOG_TECHPACK-^techpack}"
+	local mergere ignore kw sec raw recs="" h p s msg plain v
+
+	if [ -z "${CHANGELOG_MERGE+x}" ]; then
+		mergere='(^|[^a-z])merge[sd]?([^a-z]|$)'
+	else mergere="${CHANGELOG_MERGE}"; fi
+	if [ -z "${CHANGELOG_IGNORE+x}" ]; then
+		ignore='defconfig|^documentation|^treewide|gen_headers|typo|whitespace|indentation|kconfig|dts'
+	else ignore="${CHANGELOG_IGNORE}"; fi
+	if [ -z "${CHANGELOG_KEYWORDS+x}" ]; then
+		kw='import|backport|introduce|add support|support for|implement|integrate|upstream|port |upgrade|rework|rewrite|update .* to v?[0-9]'
+	else kw="${CHANGELOG_KEYWORDS}"; fi
+	if [ -z "${CHANGELOG_SECURITY+x}" ]; then
+		sec='cve-|use-after-free|uaf|overflow|underflow|out-of-bounds|memory leak|panic|deadlock'
+	else sec="${CHANGELOG_SECURITY}"; fi
+
+	[[ ${days} =~ ^[0-9]+$ ]] || days=5
+	for v in n_merges n_backport n_techpack n_drivers; do
+		[[ ${!v} =~ ^[0-9]+$ ]] || printf -v "${v}" '%s' 4
+	done
+	[ "${hashes}" = "0" ] || hashes=1
+	plain="${DIST_DIR}/changelog.txt"
+
+	raw=$(git log --first-parent --since="${days} days ago" --pretty=format:'%h%x1f%p%x1f%s' 2>/dev/null)
+	if [ -z "${raw}" ]; then
+		echo -e "\n\e[1;35m[!] No commits in the last ${days} days, skipping changelog.\e[0m"
+		return 0
+	fi
+
+	while IFS=$'\x1f' read -r h p s; do
+		if [[ ${p} == *" "* ]]; then
+			recs+="M"$'\t'"${h}"$'\t'"${s}"$'\n'
+		else
+			recs+="C"$'\t'"${h}"$'\t'"${s}"$'\n'
+		fi
+	done <<<"${raw}"
+
+	msg=$(printf '%s' "${recs}" | awk -F'\t' \
+		-v repo="${REPO_URL:-}" -v hashes="${hashes}" -v tp="${techpack}" -v mre="${mergere}" \
+		-v nmerge="${n_merges}" -v nb="${n_backport}" -v nt="${n_techpack}" -v nd="${n_drivers}" \
+		-v ignore="${ignore}" -v kw="${kw}" -v sec="${sec}" \
+		-v h1="${header}" \
+		-v h2="${title} - $(date -u +%d/%m/%Y)" \
+		-v plainfile="${plain}" -v lim=3800 '
+		function esc(s) { gsub(/&/, "\\&amp;", s); gsub(/</, "\\&lt;", s); gsub(/>/, "\\&gt;", s); return s }
+		function cap1(s) { return toupper(substr(s, 1, 1)) substr(s, 2) }
+		function clip(s, n) { return (length(s) > n) ? substr(s, 1, n - 3) "..." : s }
+		function lnk(x) { return (repo != "") ? "<a href=\"" repo "/commit/" x "\">" x "</a>" : "<code>" x "</code>" }
+		function keep(key, sc, hash, text,   n, i, ts, th, tt) {
+			n = ne[key]
+			if (n < nlim[key]) { n++; ne[key] = n }
+			else if (n == 0 || sc <= es[key, n]) return
+			es[key, n] = sc; eh[key, n] = hash; et[key, n] = text
+			for (i = n; i > 1 && es[key, i] > es[key, i - 1]; i--) {
+				ts = es[key, i]; th = eh[key, i]; tt = et[key, i]
+				es[key, i] = es[key, i - 1]; eh[key, i] = eh[key, i - 1]; et[key, i] = et[key, i - 1]
+				es[key, i - 1] = ts; eh[key, i - 1] = th; et[key, i - 1] = tt
+			}
+		}
+		function addline(hash, text) {
+			pl = "• " ((hashes) ? hash " " : "") text
+			if (vlen + 1 + length(pl) > lim) return 0
+			hl = "• " ((hashes) ? lnk(hash) " " : "") esc(text)
+			msg = msg "\n" hl; plain = plain "\n" pl; vlen += 1 + length(pl); shown++
+			return 1
+		}
+		BEGIN {
+			nlim["B"] = nb; nlim["T"] = nt; nlim["D"] = nd
+			split("BACKPORT UPSTREAM FROMGIT FROMLIST ANDROID", ta, " ")
+			for (i = 1; i <= 5; i++) tagidx[ta[i]] = i
+		}
+		$1 == "M" { nm++; mh[nm] = $2; mt[nm] = cap1(clip($3, 110)); next }
+		$1 == "C" {
+			hash = $2; subj = $3; tag = ""
+			while (match(subj, /^[A-Za-z-]+:[ ]+/)) {
+				t = toupper(substr(subj, 1, index(subj, ":") - 1))
+				if (t in tagidx) { if (tag == "") tag = t; subj = substr(subj, RLENGTH + 1) }
+				else break
+			}
+			if (mre != "" && tolower(subj) ~ mre) { nm++; mh[nm] = hash; mt[nm] = cap1(clip(subj, 110)); next }
+			grp = ""
+			if (tag == "") {
+				if (match(subj, /^[^:][^:]*:[ ]+/) && index(subj, ":") <= 31) {
+					grp = substr(subj, 1, index(subj, ":") - 1); subj = substr(subj, RLENGTH + 1)
+				} else grp = "Other"
+			}
+			low = tolower(grp " " subj)
+			if (ignore != "" && low ~ ignore) next
+			sc = 0
+			if (sec != "" && low ~ sec) sc = 3
+			else if (kw != "" && low ~ kw) sc = 1
+			if (tag != "") { sc += 1; key = (tag == "BACKPORT") ? "B" : "D" }
+			else if (tp != "" && tolower(grp) ~ tp) key = "T"
+			else { if (sc == 0) next; key = "D" }
+			keep(key, sc, hash, cap1(clip(subj, 90)))
+			next
+		}
+		END {
+			msg = "<b>" esc(h1) "</b>\n" esc(h2) "\n"
+			plain = h1 "\n" h2 "\n"; vlen = length(plain); shown = 0; full = 0
+
+			for (i = 1; i <= nm && (nmerge == 0 || i <= nmerge) && !full; i++)
+				if (!addline(mh[i], mt[i])) full = 1
+			split("B T D", order, " ")
+			for (o = 1; o <= 3 && !full; o++) {
+				k = order[o]
+				for (j = 1; j <= ne[k] && !full; j++)
+					if (!addline(eh[k, j], et[k, j])) full = 1
+			}
+			if (shown == 0) { msg = msg "\nNo notable changes."; plain = plain "\nNo notable changes." }
+			print plain > plainfile
+			printf "%s", msg
+		}')
+
+	[ -n "${msg}" ] || return 0
+	echo -e "\n\e[1;32m[✓] Generated changelog: \e[0m"
+	cat "${plain}"
+
+	if [[ ${TGI} == "1" ]]; then
+		tg_html "${msg}"
 	fi
 }
 
@@ -709,6 +1083,8 @@ example: bash $0 mcfg
 example: bash $0 img
 example: bash $0 img mkzip
 example: COMPILER=gcc bash $0 img mkzip
+example: COMPILER=slim SLIM_LLVM_VERSION=latest bash $0 img mkzip
+example: COMPILER=xclang bash $0 img mkzip
 example: bash $0 --obj=drivers/android/binder.o
 example: bash $0 --obj=kernel/sched/
 example: bash $0 --extmod=path/to/modulesource
@@ -728,12 +1104,16 @@ example: bash $0 --lto=thin
 	 --upr  Uprevs kernel version in defconfig
 	 clean  Removes the out directory
 
-env: COMPILER=clang|gcc  RELEASE=1  CI=1  TOKEN/CHATID (or TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID)
-     AK3_URL  AK3_BRANCH  TC_DIR  KBUILD_BUILD_USER  KBUILD_BUILD_HOST
+env: COMPILER=clang|slim|xclang|gcc  SLIM_LLVM_VERSION  USE_CCACHE=1  BUILD_TAG  RELEASE=1  CI=1
+     SEND_CHANGELOG=1  CHANGELOG_DAYS=5  CHANGELOG_HEADER  CHANGELOG_TITLE  CHANGELOG_HASH=1
+     CHANGELOG_N_MERGES=0  CHANGELOG_N_BACKPORT=6  CHANGELOG_N_TECHPACK=5  CHANGELOG_N_DRIVERS=4
+     CHANGELOG_TECHPACK  CHANGELOG_MERGE  CHANGELOG_IGNORE  CHANGELOG_KEYWORDS  CHANGELOG_SECURITY
+     TOKEN/CHATID (or TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID)  AK3_URL  AK3_BRANCH  TC_DIR
+     KBUILD_BUILD_USER  KBUILD_BUILD_HOST  AUTO_BUILD_IDENTITY=1 (commit hash / branch)
 \e[0m"
 }
 
-# A helper to ask for a value in menu mode.
+# A function to ask for input in menu mode.
 ask() {
 	ANSWER=$(dialog --inputbox "$1" 10 50 2>&1 >/dev/tty)
 	clear >/dev/tty
