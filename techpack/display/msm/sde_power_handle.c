@@ -455,59 +455,27 @@ static int sde_power_mnoc_bus_parse(struct platform_device *pdev,
 	return rc;
 }
 
-static int sde_power_parse_ib_votes(struct platform_device *pdev,
-	struct sde_power_handle *phandle)
-{
-	struct device_node *node = pdev->dev.of_node;
-	const char *name = "qcom,sde-ib-bw-vote";
-	u32 value;
-	int i, count, ret;
-
-	/* use the default vote for every bus unless the DT overrides it */
-	for (i = 0; i < SDE_POWER_HANDLE_DBUS_ID_MAX; ++i)
-		phandle->ib_quota[i] = SDE_POWER_HANDLE_ENABLE_BUS_IB_QUOTA;
-
-	if (!of_find_property(node, name, NULL)) {
-		pr_debug("%s absent, using default IB votes\n", name);
-		return 0;
-	}
-
-	count = of_property_count_u32_elems(node, name);
-	if (count < 0) {
-		pr_err("invalid %s: %d, using default IB votes\n", name, count);
-		return 0;
-	}
-
-	if (count != SDE_POWER_HANDLE_DBUS_ID_MAX) {
-		pr_err("wrong size for %s\n", name);
-		return -EINVAL;
-	}
-
-	for (i = 0; i < SDE_POWER_HANDLE_DBUS_ID_MAX; ++i) {
-		ret = of_property_read_u32_index(node, name, i, &value);
-		if (ret) {
-			pr_err("invalid %s[%d]: %d, using default IB vote\n",
-					name, i, ret);
-			continue;
-		}
-
-		/* kbps -> bytes/s, 64-bit to avoid u32 overflow */
-		phandle->ib_quota[i] = (u64)value * 1000;
-	}
-
-	return 0;
-}
-
 static int sde_power_bus_parse(struct platform_device *pdev,
 	struct sde_power_handle *phandle)
 {
-	int i, j, rc = 0;
+	int i, j, ib_quota_count, rc = 0;
 	bool active_only = false;
 	struct sde_power_data_bus_handle *pdbus = phandle->data_bus_handle;
+	u32 ib_quota[SDE_POWER_HANDLE_DBUS_ID_MAX];
 
-	rc = sde_power_parse_ib_votes(pdev, phandle);
-	if (rc)
-		return rc;
+	ib_quota_count = of_property_count_u32_elems(pdev->dev.of_node, "qcom,sde-ib-bw-vote");
+	if (ib_quota_count > 0) {
+		if (ib_quota_count != SDE_POWER_HANDLE_DBUS_ID_MAX) {
+			pr_err("wrong size for qcom,sde-ib-bw-vote\n");
+			return -EINVAL;
+		}
+
+		for (i = 0; i < SDE_POWER_HANDLE_DBUS_ID_MAX; ++i) {
+			of_property_read_u32_index(pdev->dev.of_node,
+				"qcom,sde-ib-bw-vote", i, &ib_quota[i]);
+			phandle->ib_quota[i] = ib_quota[i]*1000;
+		}
+	}
 
 	/* reg bus */
 	rc = sde_power_reg_bus_parse(pdev, &phandle->reg_bus_handle);
