@@ -40,12 +40,10 @@
 #include <linux/of_gpio.h>
 #include <linux/regulator/consumer.h>
 #endif
-#include <linux/pm_runtime.h>
 #ifdef CONFIG_DRM_PANEL
 #include <drm/drm_panel.h>
 #include <linux/soc/qcom/panel_event_notifier.h>
 #endif
-#include "../nothing/nothing_touch.h"
 
 #define GOODIX_CORE_DRIVER_NAME			"goodix_ts"
 #define GOODIX_PEN_DRIVER_NAME			"goodix_ts,pen"
@@ -72,27 +70,12 @@
 #define GOODIX_NORMAL_RESET_DELAY_MS	200
 #define GOODIX_HOLD_CPU_RESET_DELAY_MS	5
 
-#define GOODIX_LOCKDOWN_SIZE			8
-
 #define GOODIX_RETRY_3					3
 #define GOODIX_RETRY_5					5
 #define GOODIX_RETRY_10					10
 
 #define TS_DEFAULT_FIRMWARE				"goodix_firmware.bin"
 #define TS_DEFAULT_CFG_BIN				"goodix_cfg_group.bin"
-
-#if IS_ENABLED(CONFIG_TOUCHSCREEN_NOTHING_TOUCHFEATURE)
-#include "../nothing/nothing_touch.h"
-#define GOODIX_NOTHING_TOUCHFEATURE
-#endif
-#define GOODIX_QGKI
-
-enum PANEL_ORIENTATION {
-	PANEL_ORIENTATION_DEGREE_0 = 0,
-	PANEL_ORIENTATION_DEGREE_90,
-	PANEL_ORIENTATION_DEGREE_180,
-	PANEL_ORIENTATION_DEGREE_270,
-};
 
 enum GOODIX_GESTURE_TYP {
 	GESTURE_C 			= (1 << 0),
@@ -657,10 +640,6 @@ struct goodix_ts_hw_ops {
 	int (*event_handler)(struct goodix_ts_core *cd,
 			     struct goodix_ts_event *ts_event);
 	int (*after_event_handler)(struct goodix_ts_core *cd);
-	int (*charger_on)(struct goodix_ts_core *cd, bool on);
-	int (*palm_on)(struct goodix_ts_core *cd, bool on);
-	int (*game)(struct goodix_ts_core *cd, u8 data0, u8 data1, bool on);
-	int (*switch_report_rate)(struct goodix_ts_core *cd, bool on);
 };
 
 /*
@@ -796,10 +775,6 @@ struct goodix_ts_core {
 	struct work_struct suspend_work;
 	struct work_struct self_check_work;
 
-	/* nothing sysfs */
-	struct class *goodix_tp_class;
-	struct device *goodix_touch_dev;
-
 	/* every pointer of this array represent a kind of config */
 	struct goodix_ic_config ic_configs[GOODIX_MAX_CONFIG_GROUP];
 	struct goodix_cfg_bundle cfg_bundle;
@@ -824,24 +799,12 @@ struct goodix_ts_core {
 #ifdef CONFIG_DRM_PANEL
 	void *notifier_cookie;	/* panel_event_notifier registration cookie */
 #endif
-	struct notifier_block charger_notifier;
 
 	struct workqueue_struct *event_wq;
-	struct workqueue_struct *gesture_wq;
-	struct workqueue_struct *game_wq;
-	struct work_struct charger_work;
-	struct work_struct gesture_work;
-	struct work_struct game_work;
-	struct work_struct power_supply_work;
 
-	u8 lockdown_info[GOODIX_LOCKDOWN_SIZE];
-
-	int work_status;
-	int gesture_enabled;
-	int charger_status;
-	int palm_status;
-	int report_rate;
 	bool tp_pm_suspend;
+	/* gesture mode latched at suspend time */
+	bool suspend_gesture;
 
 	struct completion pm_resume_completion;
 };
@@ -862,6 +825,17 @@ int goodix_i2c_bus_init(void);
 void goodix_i2c_bus_exit(void);
 
 u32 goodix_append_checksum(u8 *data, int len, int mode);
+
+/* nothing_touch glue (goodix_ts_nothing.c) */
+#ifdef CONFIG_TOUCHSCREEN_NOTHING_TOUCHFEATURE
+int goodix_nt_init(struct goodix_ts_core *cd);
+void goodix_nt_exit(struct goodix_ts_core *cd);
+void goodix_nt_restore(struct goodix_ts_core *cd);
+#else
+static inline int goodix_nt_init(struct goodix_ts_core *cd) { return 0; }
+static inline void goodix_nt_exit(struct goodix_ts_core *cd) {}
+static inline void goodix_nt_restore(struct goodix_ts_core *cd) {}
+#endif
 int checksum_cmp(const u8 *data, int size, int mode);
 int is_risk_data(struct goodix_ts_core *cd, const u8 *data, int size);
 u32 goodix_get_file_config_id(u8 *ic_config);
@@ -927,5 +901,7 @@ static inline void goodix_ts_replay_exit(struct goodix_ts_core *core_data) { }
 static inline void goodix_ts_replay_record(struct goodix_ts_core *core_data,
 										struct goodix_ts_event *ts_event) { }
 #endif
+
+#include <nothing_touch.h>
 
 #endif

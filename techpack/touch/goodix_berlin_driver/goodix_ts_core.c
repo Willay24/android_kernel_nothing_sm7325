@@ -22,16 +22,13 @@
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
 #include <linux/input/mt.h>
-#include <linux/power_supply.h>
 
 #include "goodix_ts_core.h"
+#include <nothing_touch.h>
 
 #define GOODIX_DEFAULT_CFG_NAME		"goodix_cfg_group.cfg"
 
 int g_pdev_id;
-
-struct goodix_ts_core *goodix_core_data;
-extern struct device *global_spi_parent_device;
 
 static int goodix_send_ic_config(struct goodix_ts_core *cd, int type);
 
@@ -534,7 +531,8 @@ static ssize_t die_info_show(struct device *dev, struct device_attribute *attr,
 static ssize_t goodix_ts_double_tap_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
-	uint32_t type = goodix_core_data->gesture_type;
+	struct goodix_ts_core *cd = dev_get_drvdata(dev);
+	uint32_t type = cd->gesture_type;
 
 	return snprintf(buf, PAGE_SIZE, "state: %s\n",
 			(type & GESTURE_DOUBLE_TAP) ? "enabled" : "disabled");
@@ -545,13 +543,15 @@ static ssize_t goodix_ts_double_tap_store(struct device *dev,
 					struct device_attribute *attr,
 					const char *buf, size_t count)
 {
+	struct goodix_ts_core *cd = dev_get_drvdata(dev);
+
 	if (!buf || count <= 0)
 		return -EINVAL;
 
 	if (buf[0] != '0')
-		goodix_core_data->gesture_type |= GESTURE_DOUBLE_TAP;
+		cd->gesture_type |= GESTURE_DOUBLE_TAP;
 	else
-		goodix_core_data->gesture_type &= ~GESTURE_DOUBLE_TAP;
+		cd->gesture_type &= ~GESTURE_DOUBLE_TAP;
 
 	return count;
 }
@@ -560,7 +560,8 @@ static ssize_t goodix_ts_double_tap_store(struct device *dev,
 static ssize_t goodix_ts_aod_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
-	uint32_t type = goodix_core_data->gesture_type;
+	struct goodix_ts_core *cd = dev_get_drvdata(dev);
+	uint32_t type = cd->gesture_type;
 
 	return snprintf(buf, PAGE_SIZE, "state: %s\n",
 			(type & GESTURE_SINGLE_TAP) ? "enabled" : "disabled");
@@ -571,42 +572,15 @@ static ssize_t goodix_ts_aod_store(struct device *dev,
 					struct device_attribute *attr,
 					const char *buf, size_t count)
 {
+	struct goodix_ts_core *cd = dev_get_drvdata(dev);
+
 	if (!buf || count <= 0)
 		return -EINVAL;
 
 	if (buf[0] != '0')
-		goodix_core_data->gesture_type |= GESTURE_SINGLE_TAP;
+		cd->gesture_type |= GESTURE_SINGLE_TAP;
 	else
-		goodix_core_data->gesture_type &= ~GESTURE_SINGLE_TAP;
-
-	return count;
-}
-
-/* report_rate show */
-static ssize_t goodix_report_rate_show(struct device *dev,
-				struct device_attribute *attr, char *buf)
-{
-	return snprintf(buf, PAGE_SIZE, "touch report rate: %s\n",
-			goodix_core_data->report_rate == 240 ? "240HZ" : "480HZ");
-}
-
-/* report_rate_store */
-static ssize_t goodix_report_rate_store(struct device *dev,
-					struct device_attribute *attr,
-					const char *buf, size_t count)
-{
-	struct goodix_ts_core *core_data = dev_get_drvdata(dev);
-
-	if (!buf || count <= 0)
-		return -EINVAL;
-
-	if (buf[0] != '0') {
-		goodix_core_data->report_rate = 480;
-		core_data->hw_ops->switch_report_rate(core_data, true);
-	} else {
-		goodix_core_data->report_rate = 240;
-		core_data->hw_ops->switch_report_rate(core_data, false);
-	}
+		cd->gesture_type &= ~GESTURE_SINGLE_TAP;
 
 	return count;
 }
@@ -621,9 +595,8 @@ static DEVICE_ATTR(irq_info, 0664, goodix_ts_irq_info_show, goodix_ts_irq_info_s
 static DEVICE_ATTR(esd_info, 0664, goodix_ts_esd_info_show, goodix_ts_esd_info_store);
 static DEVICE_ATTR(debug_log, 0664, goodix_ts_debug_log_show, goodix_ts_debug_log_store);
 static DEVICE_ATTR(die_info, 0440, die_info_show, NULL);
-static DEVICE_ATTR(double_tap_enable, 0664, goodix_ts_double_tap_show, goodix_ts_double_tap_store);
-static DEVICE_ATTR(aod_enable, 0664, goodix_ts_aod_show, goodix_ts_aod_store);
-static DEVICE_ATTR(switch_report_rate, 0664, goodix_report_rate_show, goodix_report_rate_store);
+static DEVICE_ATTR(double_tap, 0664, goodix_ts_double_tap_show, goodix_ts_double_tap_store);
+static DEVICE_ATTR(aod, 0664, goodix_ts_aod_show, goodix_ts_aod_store);
 
 static struct attribute *sysfs_attrs[] = {
 	&dev_attr_driver_info.attr,
@@ -636,9 +609,8 @@ static struct attribute *sysfs_attrs[] = {
 	&dev_attr_esd_info.attr,
 	&dev_attr_debug_log.attr,
 	&dev_attr_die_info.attr,
-	&dev_attr_double_tap_enable.attr,
-	&dev_attr_aod_enable.attr,
-	&dev_attr_switch_report_rate.attr,
+	&dev_attr_double_tap.attr,
+	&dev_attr_aod.attr,
 	NULL,
 };
 
@@ -667,7 +639,6 @@ static void goodix_ts_sysfs_exit(struct goodix_ts_core *cd)
 	goodix_ts_replay_exit(cd);
 	sysfs_remove_group(&cd->pdev->dev.kobj, &sysfs_group);
 }
-
 
 #if 0
 static char *output_buf;
@@ -1236,15 +1207,6 @@ static void goodix_ts_report_finger(struct goodix_ts_core *cd,
 	input_report_key(dev, BTN_TOUCH, touch_num > 0 ? 1 : 0);
 	input_report_key(dev, BTN_TOOL_FINGER, touch_num > 0 ? 1 : 0);
 
-	if (global_spi_parent_device != NULL) {
-		pm_runtime_set_autosuspend_delay(global_spi_parent_device,
-					touch_num > 0 ? 250 : 50);
-
-		pm_runtime_use_autosuspend(global_spi_parent_device);
-		if (!pm_runtime_enabled(global_spi_parent_device))
-			pm_runtime_enable(global_spi_parent_device);
-	}
-
 	input_sync(dev);
 
 	mutex_unlock(&dev->mutex);
@@ -1299,7 +1261,7 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 					msecs_to_jiffies(300));
 		if (!ret) {
 			pm_relax(core_data->bus->dev);
-			ts_err(NULL, "system can't finished resuming procedure");
+			ts_err(dev, "system can't finished resuming procedure");
 			return IRQ_HANDLED;
 		}
 	}
@@ -1307,6 +1269,8 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 
 	/* read touch data from touch device */
 	ret = hw_ops->event_handler(core_data, ts_event);
+	if (unlikely(ret))
+		nothing_touch_log_event(NT_EV_IRQ_ERR, 0, ret, 0);
 	if (likely(!ret)) {
         if (!atomic_read(&core_data->suspended)) { // coor mode
             /* report touch */
@@ -1317,7 +1281,7 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
                 ts_event->event_type & EVENT_PEN) {
                 goodix_ts_report_pen(core_data, &ts_event->pen_data);
             }
-        } else if (core_data->gesture_type > 0) { // gesture mode
+        } else if (core_data->suspend_gesture) { // gesture mode
             if (ts_event->event_type & EVENT_GESTURE) {
                 goodix_ts_report_gesture(core_data, ts_event);
             } else {
@@ -1800,14 +1764,19 @@ static int goodix_ts_suspend(struct goodix_ts_core *core_data)
 		return 0;
 
 	ts_info(dev, "Suspend start");
+	/* latch: gesture_type can be changed from sysfs at any time, the
+	 * resume path must take the same branch as this suspend did */
+	core_data->suspend_gesture = !!core_data->gesture_type;
 	atomic_set(&core_data->suspended, 1);
+	nothing_touch_set_suspend_state(core_data->suspend_gesture ?
+					NT_POWER_GESTURE_SUSPEND : NT_POWER_SUSPENDED);
 	/* disable irq */
 	hw_ops->irq_enable(core_data, false);
 	goodix_ts_esd_off(core_data);
 	/* release all points */
 	goodix_ts_release_connects(core_data);
 
-	if (core_data->gesture_type) {
+	if (core_data->suspend_gesture) {
 		/* enter gesture mode */
 		ts_info(dev, "enter gesture mode[0x%x]", core_data->gesture_type);
 		hw_ops->gesture(core_data, core_data->gesture_type);
@@ -1815,10 +1784,9 @@ static int goodix_ts_suspend(struct goodix_ts_core *core_data)
 		enable_irq_wake(core_data->irq);
 	} else {
 		/* enter sleep mode or power off */
-		if (core_data->board_data->sleep_enable) {
+		if (core_data->board_data->sleep_enable)
 			hw_ops->suspend(core_data);
-			core_data->work_status = TP_SLEEP;
-		} else
+		else
 			goodix_ts_power_off(core_data);
 	}
 
@@ -1842,29 +1810,24 @@ static int goodix_ts_resume(struct goodix_ts_core *core_data)
 	ts_info(dev, "Resume start");
 	atomic_set(&core_data->suspended, 0);
 
-	if (core_data->gesture_type) {
+	if (core_data->suspend_gesture) {
 		disable_irq_wake(core_data->irq);
 		hw_ops->resume(core_data);
 	} else {
 		/* reset device or power on*/
-		if (core_data->board_data->sleep_enable) {
+		if (core_data->board_data->sleep_enable)
 			hw_ops->resume(core_data);
-			core_data->work_status = TP_NORMAL;
-		} else
+		else
 			goodix_ts_power_on(core_data);
 	}
 
-	/* enable charger mode */
-	if (core_data->charger_status)
-		hw_ops->charger_on(core_data, true);
-
-	/* enable palm sensor */
-	if (core_data->palm_status)
-		hw_ops->palm_on(core_data, core_data->palm_status);
+	/* IC was reset: put the nothing_touch modes back */
+	goodix_nt_restore(core_data);
 
 	/* enable irq */
-	if (!core_data->gesture_type)
+	if (!core_data->suspend_gesture)
 		hw_ops->irq_enable(core_data, true);
+	nothing_touch_set_suspend_state(NT_POWER_RESUMED);
 	/* open esd */
 	goodix_ts_esd_on(core_data);
 	// ts_info(dev, "Resume end");
@@ -1968,17 +1931,13 @@ static void goodix_panel_notifier_callback(enum panel_event_notifier_tag tag,
 	case DRM_PANEL_EVENT_BLANK:
 	case DRM_PANEL_EVENT_BLANK_LP:
 		/* suspend early, before the panel goes off */
-		if (notification->notif_data.early_trigger) {
-			flush_workqueue(core_data->event_wq);
-			queue_work(core_data->event_wq, &core_data->suspend_work);
-		}
+		if (notification->notif_data.early_trigger)
+			goodix_ts_suspend(core_data);
 		break;
 	case DRM_PANEL_EVENT_UNBLANK:
 		/* resume once the panel is actually up */
-		if (!notification->notif_data.early_trigger) {
-			flush_workqueue(core_data->event_wq);
-			queue_work(core_data->event_wq, &core_data->resume_work);
-		}
+		if (!notification->notif_data.early_trigger)
+			goodix_ts_resume(core_data);
 		break;
 	default:
 		break;
@@ -2009,69 +1968,6 @@ static void goodix_register_for_panel_events(struct goodix_ts_core *cd)
 		active_panel);
 }
 #endif
-
-#ifdef GOODIX_QGKI
-static int goodix_get_charging_status(void)
-{
-	struct power_supply *usb_psy;
-	union power_supply_propval val;
-	int rc = 0;
-
-	usb_psy = power_supply_get_by_name("usb");
-	if (usb_psy) {
-		rc = power_supply_get_property(usb_psy, POWER_SUPPLY_PROP_ONLINE, &val);
-		if (!rc)
-			return val.intval;
-	}
-
-	ts_err(NULL, "Couldn't get usb online status, rc=%d\n", rc);
-	return 0;
-}
-
-static void charger_power_supply_work(struct work_struct *work)
-{
-	struct goodix_ts_core *core_data = container_of(work,
-			struct goodix_ts_core, power_supply_work);
-	const struct goodix_ts_hw_ops *hw_ops = core_data->hw_ops;
-	int charge_status = 0;
-
-	if (core_data->init_stage < CORE_INIT_STAGE2 || atomic_read(&core_data->suspended)) {
-		ts_debug(NULL, "Init stage,forbid changing charger status");
-		return;
-	}
-
-	charge_status = !!goodix_get_charging_status();
-	if (charge_status != core_data->charger_status || core_data->charger_status < 0) {
-		core_data->charger_status = charge_status;
-		hw_ops->charger_on(core_data, charge_status ? true : false);
-	}
-}
-#endif
-
-static int charger_status_event_callback(struct notifier_block *nb, unsigned long event, void *ptr)
-{
-#ifdef GOODIX_QGKI
-	struct goodix_ts_core *core_data = container_of(nb, struct goodix_ts_core, charger_notifier);
-
-	queue_work(core_data->event_wq, &core_data->power_supply_work);
-#endif
-
-	return 0;
-}
-
-static int goodix_ts_get_lockdown_info(struct goodix_ts_core *cd)
-{
-	int ret = 0;
-	struct goodix_ts_hw_ops *hw_ops = cd->hw_ops;
-
-	ret = hw_ops->read(cd, 0x10030,	cd->lockdown_info, GOODIX_LOCKDOWN_SIZE);
-	if (ret) {
-		ts_err(NULL, "can't get lockdown");
-		return -EINVAL;
-	}
-
-	return 0;
-}
 
 int goodix_ts_stage2_init(struct goodix_ts_core *cd)
 {
@@ -2108,19 +2004,6 @@ int goodix_ts_stage2_init(struct goodix_ts_core *cd)
 		goto exit;
 	}
 
-#ifdef GOODIX_QGKI
-	/* register charger status change notifier */
-	INIT_WORK(&cd->power_supply_work, charger_power_supply_work);
-#endif
-
-	cd->charger_notifier.notifier_call = charger_status_event_callback;
-	ret = power_supply_reg_notifier(&cd->charger_notifier);
-	if (ret)
-		ts_err(dev, "Failed to register charger notifier client:%d", ret);
-
-	/* get ts lockdown info */
-	goodix_ts_get_lockdown_info(cd);
-
 	/* create sysfs files */
 	goodix_ts_sysfs_init(cd);
 
@@ -2136,6 +2019,10 @@ int goodix_ts_stage2_init(struct goodix_ts_core *cd)
 
 	/* inspect init */
 	inspect_module_init(cd);
+
+	/* nothing_touch feature node (failure is not fatal) */
+	if (goodix_nt_init(cd))
+		ts_err(dev, "nothing_touch glue init failed");
 
 	INIT_WORK(&cd->suspend_work, goodix_ts_suspend_work);
 	INIT_WORK(&cd->resume_work, goodix_ts_resume_work);
@@ -2268,291 +2155,6 @@ static int goodix_start_later_init(struct goodix_ts_core *cd)
 	return 0;
 }
 
-#ifdef GOODIX_NOTHING_TOUCHFEATURE
-static struct nothing_touch_interface xm_intf;
-
-static void goodix_set_game_work(struct work_struct *work)
-{
-	struct goodix_ts_hw_ops *hw_ops = goodix_core_data->hw_ops;
-	u8 data0 = 0, data1 = 0;
-	u8 temp_value = 0;
-	bool on = false;
-	int ret = 0, i = 0;
-
-	if (goodix_core_data->work_status == TP_SLEEP) {
-		ts_info(NULL, "suspended, skip");
-		return;
-	}
-
-	for (i = 0; i <= Touch_Panel_Orientation; i++) {
-		switch (i) {
-		case Touch_Game_Mode:
-			temp_value = xm_intf.touch_mode[Touch_Game_Mode][SET_CUR_VALUE];
-			on = !!temp_value;
-			break;
-		case Touch_UP_THRESHOLD:
-			temp_value = xm_intf.touch_mode[Touch_UP_THRESHOLD][SET_CUR_VALUE];
-			data0 &= 0xF8;
-			data0 |= temp_value;
-			break;
-		case Touch_Tolerance:
-			temp_value = xm_intf.touch_mode[Touch_Tolerance][SET_CUR_VALUE];
-			data0 &= 0xC7;
-			data0 |= (temp_value << 3);
-			break;
-		case Touch_Panel_Orientation:
-			temp_value = xm_intf.touch_mode[Touch_Panel_Orientation][SET_CUR_VALUE];
-			switch (temp_value) {
-			case PANEL_ORIENTATION_DEGREE_90:
-				temp_value = 1;
-				break;
-			case PANEL_ORIENTATION_DEGREE_270:
-				temp_value = 2;
-				break;
-			default:
-				temp_value = 0;
-				break;
-			}
-
-			data0 &= 0x3F;
-			data0 |= (temp_value << 6);
-			break;
-		case Touch_Aim_Sensitivity:
-			temp_value = xm_intf.touch_mode[Touch_Aim_Sensitivity][SET_CUR_VALUE];
-			data1 &= 0xC7;
-			data1 |= (temp_value << 3);
-			break;
-		case Touch_Tap_Stability:
-			temp_value = xm_intf.touch_mode[Touch_Tap_Stability][SET_CUR_VALUE];
-			data1 &= 0xF8;
-			data1 |= temp_value;
-			break;
-		case Touch_Edge_Filter:
-			temp_value = xm_intf.touch_mode[Touch_Edge_Filter][SET_CUR_VALUE];
-			data1 &= 0x3F;
-			data1 |= (temp_value << 6);
-		case Touch_Expert_Mode:
-			temp_value = xm_intf.touch_mode[Touch_Expert_Mode][SET_CUR_VALUE];
-			break;
-		default:
-			break;
-		};
-	}
-
-	ret = hw_ops->game(goodix_core_data, data0, data1, !!on);
-	if (ret < 0)
-		ts_err(NULL, "send game mode fail");
-
-	return;
-}
-
-static int goodix_set_cur_value(int gtp_mode, int gtp_value)
-{
-	int ret = 0;
-
-	ts_info(NULL, "mode:%d, value:%d", gtp_mode, gtp_value);
-	if (!goodix_core_data || goodix_core_data->init_stage != CORE_INIT_STAGE2) {
-		ts_err(NULL, "initialization not completed!");
-		return 0;
-	}
-
-	if (gtp_mode == Touch_Doubletap_Mode && gtp_value >= 0) {
-		if (gtp_value)
-			goodix_core_data->gesture_type |= GESTURE_DOUBLE_TAP;
-		else
-			goodix_core_data->gesture_type &= ~GESTURE_DOUBLE_TAP;
-
-		ts_info(NULL, "Touch_Doubletap_Mode value [%d]\n",gtp_value );
-		return 0;
-	}
-
-	if (gtp_mode == Touch_Aod_Enable && gtp_value >= 0) {
-		if (gtp_value)
-			goodix_core_data->gesture_type |= GESTURE_SINGLE_TAP;
-		else
-			goodix_core_data->gesture_type &= ~GESTURE_SINGLE_TAP;
-
-		ts_info(NULL, "Touch_Aod_Enable value [%d]\n",gtp_value );
-		return 0;
-	}
-
-	if (gtp_mode < 0 || gtp_mode >= Touch_Mode_NUM) {
-		ts_err(NULL, "gtp mode is error:%d", gtp_mode);
-		return -EINVAL;
-	}
-
-	xm_intf.touch_mode[gtp_mode][SET_CUR_VALUE] = gtp_value;
-
-	if (xm_intf.touch_mode[gtp_mode][SET_CUR_VALUE] >
-			xm_intf.touch_mode[gtp_mode][GET_MAX_VALUE]) {
-		xm_intf.touch_mode[gtp_mode][SET_CUR_VALUE] =
-			xm_intf.touch_mode[gtp_mode][GET_MAX_VALUE];
-	} else if (xm_intf.touch_mode[gtp_mode][SET_CUR_VALUE] <
-			xm_intf.touch_mode[gtp_mode][GET_MIN_VALUE]) {
-		xm_intf.touch_mode[gtp_mode][SET_CUR_VALUE] =
-			xm_intf.touch_mode[gtp_mode][GET_MIN_VALUE];
-	}
-
-	xm_intf.touch_mode[gtp_mode][GET_CUR_VALUE] =
-		xm_intf.touch_mode[gtp_mode][SET_CUR_VALUE];
-	if (gtp_mode <= Touch_Panel_Orientation)
-		queue_work(goodix_core_data->game_wq, &goodix_core_data->game_work);
-
-	return ret;
-}
-
-static int goodix_get_mode_value(int mode, int value_type)
-{
-	int value = -1;
-
-	if (mode < Touch_Mode_NUM && mode >= 0)
-		value = xm_intf.touch_mode[mode][value_type];
-	else
-		ts_err(NULL, "don't support");
-
-	return value;
-}
-
-static int goodix_get_mode_all(int mode, int *value)
-{
-	if (mode < Touch_Mode_NUM && mode >= 0) {
-		value[0] = xm_intf.touch_mode[mode][GET_CUR_VALUE];
-		value[1] = xm_intf.touch_mode[mode][GET_DEF_VALUE];
-		value[2] = xm_intf.touch_mode[mode][GET_MIN_VALUE];
-		value[3] = xm_intf.touch_mode[mode][GET_MAX_VALUE];
-		ts_info(NULL, "mode: %d, value: %d: %d: %d: %d", mode, value[0], value[1], value[2], value[3]);
-	}
-
-	return 0;
-}
-
-static int goodix_reset_mode(int mode)
-{
-	int i = 0;
-	ts_info(NULL, "mode:%d", mode);
-
-	if (mode < Touch_Mode_NUM && mode > 0) {
-		xm_intf.touch_mode[mode][SET_CUR_VALUE] =
-			xm_intf.touch_mode[mode][GET_DEF_VALUE];
-		queue_work(goodix_core_data->game_wq, &goodix_core_data->game_work);
-	} else if (mode == 0) {
-		for (i = 0; i <= Touch_Panel_Orientation; i++) {
-			if (i == Touch_Panel_Orientation)
-				xm_intf.touch_mode[i][SET_CUR_VALUE] =
-					xm_intf.touch_mode[i][SET_CUR_VALUE];
-			else {
-				xm_intf.touch_mode[i][SET_CUR_VALUE] =
-					xm_intf.touch_mode[i][GET_DEF_VALUE];
-				xm_intf.touch_mode[i][GET_CUR_VALUE] =
-					xm_intf.touch_mode[i][SET_CUR_VALUE];
-			}
-		}
-		queue_work(goodix_core_data->game_wq, &goodix_core_data->game_work);
-	}
-
-	return 0;
-}
-
-static void goodix_init_touchmode_data(void)
-{
-	/* Touch Game Mode Switch */
-	xm_intf.touch_mode[Touch_Game_Mode][GET_MAX_VALUE] = 1;
-	xm_intf.touch_mode[Touch_Game_Mode][GET_MIN_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Game_Mode][GET_DEF_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Game_Mode][SET_CUR_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Game_Mode][GET_CUR_VALUE] = 0;
-
-	/* Acitve Mode */
-	xm_intf.touch_mode[Touch_Active_MODE][GET_MAX_VALUE] = 1;
-	xm_intf.touch_mode[Touch_Active_MODE][GET_MIN_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Active_MODE][GET_DEF_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Active_MODE][SET_CUR_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Active_MODE][GET_CUR_VALUE] = 0;
-
-	/* tap sensitivity */
-	xm_intf.touch_mode[Touch_UP_THRESHOLD][GET_MAX_VALUE] = 4;
-	xm_intf.touch_mode[Touch_UP_THRESHOLD][GET_MIN_VALUE] = 0;
-	xm_intf.touch_mode[Touch_UP_THRESHOLD][GET_DEF_VALUE] = 2;
-	xm_intf.touch_mode[Touch_UP_THRESHOLD][SET_CUR_VALUE] = 0;
-	xm_intf.touch_mode[Touch_UP_THRESHOLD][GET_CUR_VALUE] = 0;
-
-	/* latency */
-	xm_intf.touch_mode[Touch_Tolerance][GET_MAX_VALUE] = 4;
-	xm_intf.touch_mode[Touch_Tolerance][GET_MIN_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Tolerance][GET_DEF_VALUE] = 2;
-	xm_intf.touch_mode[Touch_Tolerance][SET_CUR_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Tolerance][GET_CUR_VALUE] = 0;
-
-	/* aim sensitivity */
-	xm_intf.touch_mode[Touch_Aim_Sensitivity][GET_MAX_VALUE] = 4;
-	xm_intf.touch_mode[Touch_Aim_Sensitivity][GET_MIN_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Aim_Sensitivity][GET_DEF_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Aim_Sensitivity][SET_CUR_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Aim_Sensitivity][GET_CUR_VALUE] = 0;
-
-	/* tap stability */
-	xm_intf.touch_mode[Touch_Tap_Stability][GET_MAX_VALUE] = 4;
-	xm_intf.touch_mode[Touch_Tap_Stability][GET_MIN_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Tap_Stability][GET_DEF_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Tap_Stability][SET_CUR_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Tap_Stability][GET_CUR_VALUE] = 0;
-
-	/* edge filter */
-	xm_intf.touch_mode[Touch_Edge_Filter][GET_MAX_VALUE] = 3;
-	xm_intf.touch_mode[Touch_Edge_Filter][GET_MIN_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Edge_Filter][GET_DEF_VALUE] = 2;
-	xm_intf.touch_mode[Touch_Edge_Filter][SET_CUR_VALUE] = 2;
-	xm_intf.touch_mode[Touch_Edge_Filter][GET_CUR_VALUE] = 2;
-
-	/* Orientation */
-	xm_intf.touch_mode[Touch_Panel_Orientation][GET_MAX_VALUE] = 3;
-	xm_intf.touch_mode[Touch_Panel_Orientation][GET_MIN_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Panel_Orientation][GET_DEF_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Panel_Orientation][SET_CUR_VALUE] = 0;
-	xm_intf.touch_mode[Touch_Panel_Orientation][GET_CUR_VALUE] = 0;
-
-	return;
-}
-
-static u8 goodix_panel_vendor_read(void)
-{
-	return goodix_core_data->lockdown_info[0];
-}
-
-static u8 goodix_panel_display_read(void)
-{
-	return goodix_core_data->lockdown_info[1];
-}
-
-static u8 goodix_panel_color_read(void)
-{
-	return goodix_core_data->lockdown_info[2];
-}
-
-static char goodix_touch_vendor_read(void)
-{
-	return '2';
-}
-
-static int goodix_palm_sensor_write(int value)
-{
-	struct goodix_ts_hw_ops *hw_ops = goodix_core_data->hw_ops;
-	int ret = 0;
-
-	ts_info(NULL, "palm sensor value : %d", value);
-	if (!goodix_core_data) {
-		ts_err(NULL, "goodix core data os NULL");
-		return -EINVAL;
-	}
-
-	goodix_core_data->palm_status = value;
-	if (goodix_core_data->work_status == TP_NORMAL)
-		ret = hw_ops->palm_on(goodix_core_data, !!value);
-
-	return ret;
-}
-#endif
-
 /**
  * goodix_ts_probe - called by kernel when Goodix touch
  *  platform driver is added.
@@ -2567,12 +2169,6 @@ static int goodix_ts_probe(struct platform_device *pdev)
 	int ret;
 
 	ts_info(bus_interface->dev, "%s IN", __func__);
-
-#ifdef GOODIX_NOTHING_TOUCHFEATURE
-	/* nothing_touch must have probed first, or registration is skipped */
-	if (!nothing_touch_ready())
-		return -EPROBE_DEFER;
-#endif
 
 	if (IS_ENABLED(CONFIG_OF) && bus_interface->dev->of_node) {
 		/* parse devicetree property */
@@ -2591,7 +2187,7 @@ static int goodix_ts_probe(struct platform_device *pdev)
 	core_data = devm_kzalloc(&pdev->dev, sizeof(*core_data), GFP_KERNEL);
 	if (!core_data)
 		return -ENOMEM;
-	goodix_core_data = core_data;
+	mutex_init(&core_data->cmd_lock);
 
 	core_data->hw_ops = goodix_get_hw_ops();
 	if (!core_data->hw_ops) {
@@ -2643,60 +2239,14 @@ static int goodix_ts_probe(struct platform_device *pdev)
 	/* Try start a thread to get config-bin info */
 	goodix_start_later_init(core_data);
 
-	if (core_data->goodix_tp_class == NULL) {
-#ifdef GOODIX_NOTHING_TOUCHFEATURE
-		core_data->goodix_tp_class = get_nothing_touch_class();
-#else
-		core_data->goodix_tp_class = class_create(THIS_MODULE, "touch");
-#endif
-		if (core_data->goodix_tp_class) {
-			core_data->goodix_touch_dev =
-				device_create(core_data->goodix_tp_class, NULL, 0x38, core_data, "tp_dev");
-			if (IS_ERR(core_data->goodix_touch_dev)) {
-				ts_err(NULL, "Failed to create device !\n");
-				goto err_class_create;
-			}
-			dev_set_drvdata(core_data->goodix_touch_dev, core_data);
-		}
-	}
-
-#ifdef GOODIX_NOTHING_TOUCHFEATURE
-	core_data->game_wq = alloc_workqueue("gtp-game-queue",
-				WQ_UNBOUND | WQ_HIGHPRI, 1);
-	if (!core_data->game_wq)
-		ts_err(NULL, "goodix cannot create game work thread");
-	INIT_WORK(&core_data->game_work, goodix_set_game_work);
-	memset(&xm_intf, 0x00, sizeof(struct nothing_touch_interface));
-	xm_intf.setModeValue = goodix_set_cur_value;
-	xm_intf.getModeValue = goodix_get_mode_value;
-	xm_intf.resetMode = goodix_reset_mode;
-	xm_intf.getModeAll = goodix_get_mode_all;
-	xm_intf.panel_display_read = goodix_panel_display_read;
-	xm_intf.panel_vendor_read = goodix_panel_vendor_read;
-	xm_intf.panel_color_read = goodix_panel_color_read;
-	xm_intf.touch_vendor_read = goodix_touch_vendor_read;
-	xm_intf.palm_sensor_write = goodix_palm_sensor_write;
-
-	nothingtouch_register_modedata(0, &xm_intf);
-	goodix_init_touchmode_data();
-#endif
-
 	device_init_wakeup(&pdev->dev, 1);
 	device_init_wakeup(core_data->bus->dev, 1);
 	init_completion(&core_data->pm_resume_completion);
 	core_data->tp_pm_suspend = false;
-	core_data->charger_status = -1;
-	core_data->report_rate = 240;
 
-
-	mutex_init(&core_data->cmd_lock);
 	ts_info(bus_interface->dev, "goodix_ts_core probe success");
 
 	return 0;
-
-err_class_create:
-	class_destroy(core_data->goodix_tp_class);
-	core_data->goodix_tp_class = NULL;
 
 err_out:
 	goodix_fw_update_uninit(core_data);
@@ -2719,6 +2269,7 @@ static int goodix_ts_remove(struct platform_device *pdev)
 #endif
 
 	if (core_data->init_stage >= CORE_INIT_STAGE2) {
+		goodix_nt_exit(core_data);
 		hw_ops->irq_enable(core_data, false);
 #ifdef CONFIG_DRM_PANEL
 		if (core_data->notifier_cookie) {

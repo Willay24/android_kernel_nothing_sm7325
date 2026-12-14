@@ -29,6 +29,7 @@
 #include <linux/input/mt.h>
 
 #include "goodix_ts_core.h"
+#include <nothing_touch.h>
 
 #define GOODIX_GESTURE_DOUBLE_TAP		0xCC
 #define GOODIX_GESTURE_SINGLE_TAP		0x4C
@@ -173,6 +174,8 @@ int goodix_ts_report_gesture(struct goodix_ts_core *cd,
 #if GOODIX_ENABLE_GESTURE_FOD
 	int fodx, fody, overlay_area;
 #endif
+
+	nothing_touch_log_event(NT_EV_GESTURE, 0, event->gesture_type, 0);
 
 	switch (event->gesture_type) {
 	case GOODIX_GESTURE_SINGLE_TAP:

@@ -35,8 +35,6 @@
 #define SPI_WRITE_FLAG  0xF0
 #define SPI_READ_FLAG   0xF1
 
-struct device *global_spi_parent_device;
-
 /**
  * goodix_spi_read_bra- read device register through spi bus
  * @dev: pointer to device data
@@ -172,10 +170,9 @@ static int goodix_spi_probe(struct spi_device *spi)
 	/* get ic type */
 	ret = goodix_get_ic_type(&spi->dev, &ts_dev->bus);
 	if (ret < 0)
-		return ret;
+		goto err_free;
 
 	spi_set_drvdata(spi, ts_dev);
-	global_spi_parent_device = spi->controller->dev.parent;
 
 	mutex_init(&ts_dev->bus.spi_lock);
 	ts_dev->bus.bus_type = GOODIX_BUS_TYPE_SPI;
@@ -195,12 +192,16 @@ static int goodix_spi_probe(struct spi_device *spi)
 	ret = platform_device_register(&ts_dev->pdev);
 	if (ret) {
 		ts_err(&spi->dev, "failed register goodix platform device, %d", ret);
-		goto err_pdev;
+		mutex_destroy(&ts_dev->bus.spi_lock);
+		/* drops the last ref, goodix_pdev_release() frees ts_dev */
+		platform_device_put(&ts_dev->pdev);
+		ts_info(&spi->dev, "spi probe out, %d", ret);
+		return ret;
 	}
 	ts_info(&spi->dev, "spi probe out");
 	return 0;
 
-err_pdev:
+err_free:
 	kfree(ts_dev);
 	ts_info(&spi->dev, "spi probe out, %d", ret);
 	return ret;
@@ -237,7 +238,7 @@ static const struct of_device_id spi_matchs[] = {
 	{ .compatible = "goodix,atb", .data = (void *)IC_TYPE_ATB },
 	{ /* Sentinel */ }
 };
-MODULE_DEVICE_TABLE(of, goodix_spi_of_match);
+MODULE_DEVICE_TABLE(of, spi_matchs);
 #endif
 
 static const struct spi_device_id spi_id_table[] = {

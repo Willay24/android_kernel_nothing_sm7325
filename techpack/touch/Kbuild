@@ -54,6 +54,7 @@ ifeq ($(CONFIG_TOUCHSCREEN_GOODIX_BRL), y)
 		goodix_berlin_driver/goodix_ts_utils.o \
 		goodix_berlin_driver/goodix_brl_fwupdate.o \
 		goodix_berlin_driver/goodix_ts_gesture.o \
+		goodix_berlin_driver/goodix_ts_nothing.o \
 		goodix_berlin_driver/goodix_brl_spi.o \
 		goodix_berlin_driver/goodix_brl_i2c.o
 

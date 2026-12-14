@@ -17,6 +17,7 @@
  */
 
 #include "goodix_ts_core.h"
+#include <linux/of_device.h>
 
 bool debug_log_flag;
 
