@@ -488,8 +488,15 @@ int ipa3_rmnet_ctl_xmit(struct sk_buff *skb)
 		}
 		spin_lock_irqsave(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
 		skb_queue_head(&rmnet_ctl_ipa3_ctx->tx_queue, skb);
-		ret = 0;
-		goto out;
+		/*
+		 * Later senders only append to a nonempty queue. Schedule
+		 * its drain and leave the PM vote to the worker, just as
+		 * in the -EINPROGRESS path.
+		 */
+		queue_delayed_work(rmnet_ctl_ipa3_ctx->wq,
+			&rmnet_ctl_wakeup_work, 0);
+		spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+		return 0;
 	}
 
 	spin_lock_irqsave(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
@@ -498,7 +505,6 @@ int ipa3_rmnet_ctl_xmit(struct sk_buff *skb)
 	rmnet_ctl_ipa3_ctx->stats.tx_byte_sent += len;
 	ret = 0;
 
-out:
 	if (atomic_read(
 		&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts)
 		== 0)
