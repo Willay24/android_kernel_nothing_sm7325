@@ -577,7 +577,7 @@ static void battery_chg_state_cb(void *priv, enum pmic_glink_state state)
 
 	atomic_set(&bcdev->state, state);
 	if (state == PMIC_GLINK_STATE_UP)
-		schedule_work(&bcdev->subsys_up_work);
+		queue_work(system_power_efficient_wq, &bcdev->subsys_up_work);
 	else if (state == PMIC_GLINK_STATE_DOWN)
 		bcdev->notify_en = false;
 }
@@ -1075,7 +1075,7 @@ static void handle_notification(struct battery_chg_dev *bcdev, void *data,
 		break;
 	case BC_USB_STATUS_GET:
 		pst = &bcdev->psy_list[PSY_TYPE_USB];
-		schedule_work(&bcdev->usb_type_work);
+		queue_work(system_power_efficient_wq, &bcdev->usb_type_work);
 		break;
 	case BC_WLS_STATUS_GET:
 		pst = &bcdev->psy_list[PSY_TYPE_WLS];
@@ -3374,7 +3374,7 @@ static int battery_chg_probe(struct platform_device *pdev)
 	queue_delayed_work(system_wq, &bcdev->nt_update_status_work,
 			   round_jiffies_relative(NT_UPDATE_STATUS_SECS * HZ));
 
-	schedule_work(&bcdev->usb_type_work);
+	queue_work(system_power_efficient_wq, &bcdev->usb_type_work);
 
 	return 0;
 error:
