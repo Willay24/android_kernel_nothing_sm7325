@@ -18,6 +18,7 @@
 #include <linux/mutex.h>
 #include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
+#include <linux/math64.h>
 #include <linux/soc/qcom/pmic_glink.h>
 #include <linux/soc/qcom/battery_charger.h>
 #ifdef CONFIG_DRM_PANEL
@@ -1373,6 +1374,70 @@ static const struct power_supply_desc batt_psy_desc = {
 	.property_is_writeable	= battery_psy_prop_is_writeable,
 };
 
+/*
+ * Battery state of health in percent.
+ */
+static int qti_battery_read_soh(struct battery_chg_dev *bcdev, int *soh)
+{
+	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_BATTERY];
+	u64 pct;
+	int rc;
+
+	rc = read_property_id(bcdev, pst, BATT_SOH);
+	if (rc == -ETIMEDOUT)
+		return rc;
+	if (!rc && pst->prop[BATT_SOH] > 0 && pst->prop[BATT_SOH] <= 100) {
+		*soh = pst->prop[BATT_SOH];
+		return 0;
+	}
+
+	rc = read_property_id(bcdev, pst, BATT_CHG_FULL);
+	if (rc == -ETIMEDOUT)
+		return rc;
+	if (!rc)
+		rc = read_property_id(bcdev, pst, BATT_CHG_FULL_DESIGN);
+	if (rc == -ETIMEDOUT)
+		return rc;
+	if (!rc && pst->prop[BATT_CHG_FULL] > 0 &&
+	    pst->prop[BATT_CHG_FULL_DESIGN] > 0) {
+		pct = div64_u64((u64)pst->prop[BATT_CHG_FULL] * 100ULL,
+				pst->prop[BATT_CHG_FULL_DESIGN]);
+		*soh = min_t(u64, pct, 100);
+		return 0;
+	}
+
+	return -ENODATA;
+}
+
+static ssize_t state_of_health_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct power_supply *psy = to_power_supply(dev);
+	struct battery_chg_dev *bcdev = power_supply_get_drvdata(psy);
+	int rc, soh;
+
+	rc = qti_battery_read_soh(bcdev, &soh);
+	if (rc < 0)
+		return rc;
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", soh);
+}
+static DEVICE_ATTR_RO(state_of_health);
+
+static struct attribute *battery_psy_attrs[] = {
+	&dev_attr_state_of_health.attr,
+	NULL,
+};
+
+static const struct attribute_group battery_psy_attr_group = {
+	.attrs = battery_psy_attrs,
+};
+
+static const struct attribute_group *battery_psy_attr_groups[] = {
+	&battery_psy_attr_group,
+	NULL,
+};
+
 static int battery_chg_init_psy(struct battery_chg_dev *bcdev)
 {
 	struct power_supply_config psy_cfg = {};
@@ -1380,9 +1445,11 @@ static int battery_chg_init_psy(struct battery_chg_dev *bcdev)
 
 	psy_cfg.drv_data = bcdev;
 	psy_cfg.of_node = bcdev->dev->of_node;
+	psy_cfg.attr_grp = battery_psy_attr_groups;
 	bcdev->psy_list[PSY_TYPE_BATTERY].psy =
 		devm_power_supply_register(bcdev->dev, &batt_psy_desc,
 						&psy_cfg);
+	psy_cfg.attr_grp = NULL;
 	if (IS_ERR(bcdev->psy_list[PSY_TYPE_BATTERY].psy)) {
 		rc = PTR_ERR(bcdev->psy_list[PSY_TYPE_BATTERY].psy);
 		pr_err("Failed to register battery power supply, rc=%d\n", rc);
@@ -2000,14 +2067,13 @@ static ssize_t soh_show(struct class *c, struct class_attribute *attr,
 {
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
 						battery_class);
-	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_BATTERY];
-	int rc;
+	int rc, soh;
 
-	rc = read_property_id(bcdev, pst, BATT_SOH);
+	rc = qti_battery_read_soh(bcdev, &soh);
 	if (rc < 0)
 		return rc;
 
-	return scnprintf(buf, PAGE_SIZE, "%d\n", pst->prop[BATT_SOH]);
+	return scnprintf(buf, PAGE_SIZE, "%d\n", soh);
 }
 static CLASS_ATTR_RO(soh);
 
