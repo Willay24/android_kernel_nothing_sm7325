@@ -71,7 +71,7 @@ enum{
        T1Ibat_HEAD = 6,
        Ibat_HEAD = 0,
 };
-int nt_fcc_flag = -1;
+static int nt_fcc_flag = -1;
 #define CYCLE_COUNT		20
 enum nt_health_chg_ctrol {
      NT_HEALTH_ENABLE_CHG = 3,
@@ -309,6 +309,7 @@ struct battery_chg_dev {
 	struct delayed_work 	nt_update_status_work;
 	struct wakeup_source *chg_wake;
 	bool				notify_en;
+	bool				error_prop;
 };
 
 static const int battery_prop_map[BATT_PROP_MAX] = {
@@ -419,6 +420,7 @@ static int battery_chg_write(struct battery_chg_dev *bcdev, void *data,
 
 	mutex_lock(&bcdev->rw_lock);
 	reinit_completion(&bcdev->ack);
+	bcdev->error_prop = false;
 	rc = pmic_glink_write(bcdev->client, data, len);
 	if (!rc) {
 		rc = wait_for_completion_timeout(&bcdev->ack,
@@ -430,6 +432,11 @@ static int battery_chg_write(struct battery_chg_dev *bcdev, void *data,
 		}
 
 		rc = 0;
+
+		if (bcdev->error_prop) {
+			bcdev->error_prop = false;
+			rc = -ENODATA;
+		}
 	}
 	mutex_unlock(&bcdev->rw_lock);
 
@@ -575,10 +582,9 @@ int qti_battery_charger_get_prop(const char *name,
 		return -ENODEV;
 
 	bcdev = power_supply_get_drvdata(psy);
+	power_supply_put(psy);
 	if (!bcdev)
 		return -ENODEV;
-
-	power_supply_put(psy);
 
 	switch (prop_id) {
 	case BATTERY_RESISTANCE:
@@ -595,7 +601,8 @@ int qti_battery_charger_get_prop(const char *name,
 }
 EXPORT_SYMBOL(qti_battery_charger_get_prop);
 
-static bool validate_message(struct battery_charger_resp_msg *resp_msg,
+static bool validate_message(struct battery_chg_dev *bcdev,
+				struct battery_charger_resp_msg *resp_msg,
 				size_t len)
 {
 	if (len != sizeof(*resp_msg)) {
@@ -605,9 +612,10 @@ static bool validate_message(struct battery_charger_resp_msg *resp_msg,
 	}
 
 	if (resp_msg->ret_code) {
-		pr_err("Error in response for opcode %#x prop_id %u, rc=%d\n",
+		pr_err_ratelimited("Error in response for opcode %#x prop_id %u, rc=%d\n",
 			resp_msg->hdr.opcode, resp_msg->property_id,
 			(int)resp_msg->ret_code);
+		bcdev->error_prop = true;
 		return false;
 	}
 
@@ -641,7 +649,7 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 		}
 
 		/* Other response should be of same type as they've u32 value */
-		if (validate_message(resp_msg, len) &&
+		if (validate_message(bcdev, resp_msg, len) &&
 		    resp_msg->property_id < pst->prop_count) {
 			pst->prop[resp_msg->property_id] = resp_msg->value;
 			ack_set = true;
@@ -650,7 +658,7 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 		break;
 	case BC_USB_STATUS_GET:
 		pst = &bcdev->psy_list[PSY_TYPE_USB];
-		if (validate_message(resp_msg, len) &&
+		if (validate_message(bcdev, resp_msg, len) &&
 		    resp_msg->property_id < pst->prop_count) {
 			pst->prop[resp_msg->property_id] = resp_msg->value;
 			ack_set = true;
@@ -659,7 +667,7 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 		break;
 	case BC_WLS_STATUS_GET:
 		pst = &bcdev->psy_list[PSY_TYPE_WLS];
-		if (validate_message(resp_msg, len) &&
+		if (validate_message(bcdev, resp_msg, len) &&
 		    resp_msg->property_id < pst->prop_count) {
 			pst->prop[resp_msg->property_id] = resp_msg->value;
 			ack_set = true;
@@ -669,7 +677,7 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 	case BC_BATTERY_STATUS_SET:
 	case BC_USB_STATUS_SET:
 	case BC_WLS_STATUS_SET:
-		if (validate_message(data, len))
+		if (validate_message(bcdev, data, len))
 			ack_set = true;
 
 		break;
@@ -729,7 +737,7 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 		break;
 	}
 
-	if (ack_set)
+	if (ack_set || bcdev->error_prop)
 		complete(&bcdev->ack);
 }
 
@@ -894,7 +902,7 @@ static void nt_update_status_function_work(struct work_struct *work)
 		if ((pre_capacity != capacity) || (vbat < LOW_BAT_THR)) {
 			pr_info("capacity:%d,Vbat:%d\n", capacity, vbat);
 			power_supply_changed(pst->psy);
-			pm_wakeup_dev_event(bcdev->dev, 50, true);
+			pm_wakeup_dev_event(bcdev->dev, 500, true);
 		}
 		pre_capacity = capacity;
 	}
@@ -962,7 +970,7 @@ static int battery_chg_callback(void *priv, void *data, size_t len)
 
 	if (!bcdev->initialized) {
 		pr_debug("Driver initialization failed: Dropping glink callback message: state %d\n",
-			 bcdev->state);
+			 atomic_read(&bcdev->state));
 		return 0;
 	}
 
@@ -2355,6 +2363,10 @@ static ssize_t wls_chg_param_store(struct class *c,
 	pr_info("%s,buf:%s", __func__, buf);
 
     rc = sscanf(buf, "%d %d %d %d %d %d %d", &T0,&T1,&T0_R,&T1_R,&T0_ibat,&T1_ibat,&defalut_ibat);
+    if (rc != 7) {
+        pr_info("%s,param_store fail", __func__);
+        return -EINVAL;
+    }
     T0 = T0 + 10000 * BoundT0_HEAD;
     T1 = T1 + 10000 * BoundT1_HEAD;
     T0_R = T0_R + 10000 * BoundT0_Recovery_HEAD;
@@ -2688,7 +2700,7 @@ static int battery_chg_parse_dt(struct battery_chg_dev *bcdev)
 	}
 
 	prev = pst->prop[BATT_CHG_CTRL_LIM_MAX];
-	pr_err("nt-debug: FCC max from PMIC fw = %u uA (dts first val = 10000000)\n", prev);
+	pr_debug("FCC max from PMIC fw = %u uA\n", prev);
 
 	for (i = 0; i < len; i++) {
 		rc = of_property_read_u32_index(node, "qcom,thermal-mitigation",
@@ -2933,7 +2945,7 @@ static int battery_chg_probe(struct platform_device *pdev)
 		if (rc != -EPROBE_DEFER)
 			dev_err(dev, "Error in registering with pmic_glink %d\n",
 				rc);
-		return rc;
+		goto reg_error;
 	}
 
 	atomic_set(&bcdev->state, PMIC_GLINK_STATE_UP);
@@ -2979,9 +2991,12 @@ static int battery_chg_probe(struct platform_device *pdev)
 	if (bcdev->connector_type == USB_CONNECTOR_TYPE_MICRO_USB) {
 		bcdev->typec_class = qti_typec_class_init(bcdev->dev);
 		if (IS_ERR_OR_NULL(bcdev->typec_class)) {
-			dev_err(dev, "Failed to init typec class err=%d\n",
-				PTR_ERR(bcdev->typec_class));
-			return PTR_ERR(bcdev->typec_class);
+			rc = bcdev->typec_class ?
+				PTR_ERR(bcdev->typec_class) : -ENODEV;
+			dev_err(dev, "Failed to init typec class rc=%d\n", rc);
+			bcdev->typec_class = NULL;
+			class_unregister(&bcdev->battery_class);
+			goto error;
 		}
 	}
 	bcdev->chg_wake = wakeup_source_register(bcdev->dev, "chg_wakelock");
@@ -2997,8 +3012,15 @@ error:
 	cancel_work_sync(&bcdev->subsys_up_work);
 	bcdev->initialized = false;
 	complete(&bcdev->ack);
+	debugfs_remove_recursive(bcdev->debugfs_dir);
+	device_init_wakeup(bcdev->dev, false);
 	pmic_glink_unregister_client(bcdev->client);
 	unregister_reboot_notifier(&bcdev->reboot_notifier);
+reg_error:
+#ifdef CONFIG_DRM_PANEL
+	if (active_panel)
+		drm_panel_notifier_unregister(active_panel, &bcdev->drm_notifier);
+#endif
 	return rc;
 }
 
@@ -3011,6 +3033,8 @@ static int battery_chg_remove(struct platform_device *pdev)
 		drm_panel_notifier_unregister(active_panel, &bcdev->drm_notifier);
 #endif
 
+	cancel_delayed_work_sync(&bcdev->nt_update_status_work);
+	wakeup_source_unregister(bcdev->chg_wake);
 	device_init_wakeup(bcdev->dev, false);
 	debugfs_remove_recursive(bcdev->debugfs_dir);
 	cancel_work_sync(&bcdev->subsys_up_work);
