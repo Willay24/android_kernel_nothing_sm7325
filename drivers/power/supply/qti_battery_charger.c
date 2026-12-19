@@ -310,6 +310,7 @@ struct battery_chg_dev {
 	struct wakeup_source *chg_wake;
 	bool				notify_en;
 	bool				error_prop;
+	bool				chg_fcc_disabled;
 };
 
 static const int battery_prop_map[BATT_PROP_MAX] = {
@@ -1209,6 +1210,9 @@ static int __battery_psy_set_charge_current(struct battery_chg_dev *bcdev,
 		fcc_ua = min_t(u32, fcc_ua, bcdev->restrict_fcc_ua);
 		fcc_ua = min_t(u32, fcc_ua, bcdev->thermal_fcc_ua);
 	}
+
+	if (bcdev->chg_fcc_disabled)
+		fcc_ua = 0;
 
 	rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_BATTERY],
 				BATT_CHG_CTRL_LIM, fcc_ua);
@@ -2437,31 +2441,65 @@ static ssize_t charging_en_show(struct class *c, struct class_attribute *attr,
 						battery_class);
 	struct psy_state *pst_usb = &bcdev->psy_list[PSY_TYPE_USB];
 	struct psy_state *pst_wls = &bcdev->psy_list[PSY_TYPE_WLS];
-	int charging_enabled;
+	bool usb_en, wls_en = true;
+	int rc;
 
-        read_property_id(bcdev, pst_usb, USB_CHARGE_ENABLE);
-	read_property_id(bcdev, pst_wls, WLS_ST38_EN);
+	rc = read_property_id(bcdev, pst_usb, USB_CHARGE_ENABLE);
+	if (rc < 0)
+		return rc;
+	usb_en = !!pst_usb->prop[USB_CHARGE_ENABLE];
 
-	charging_enabled = ((!!pst_usb->prop[USB_CHARGE_ENABLE]) && (!!pst_wls->prop[WLS_ST38_EN]));
+	if (!bcdev->wls_not_supported) {
+		rc = read_property_id(bcdev, pst_wls, WLS_ST38_EN);
+		if (rc < 0)
+			return rc;
+		wls_en = !!pst_wls->prop[WLS_ST38_EN];
+		if (usb_en != wls_en)
+			pr_warn("Inconsistent charging states: USB=%d, WLS=%d\n",
+				usb_en, wls_en);
+	}
 
-	return scnprintf(buf, PAGE_SIZE, "%d\n", charging_enabled);
+	return scnprintf(buf, PAGE_SIZE, "%d\n", usb_en && wls_en);
 }
 
-static ssize_t charging_en_store(struct class *c,
-					struct class_attribute *attr,
-					const char *buf, size_t count) 
+/* Enable/disable wired and wireless charging together, with rollback */
+static ssize_t charging_en_store(struct class *c, struct class_attribute *attr,
+				const char *buf, size_t count)
 {
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
 						battery_class);
-	u32 val;
+	struct psy_state *pst_usb = &bcdev->psy_list[PSY_TYPE_USB];
+	bool val, prev_usb;
+	int rc;
 
-	if (kstrtou32(buf, 0, &val))
+	if (kstrtobool(buf, &val))
 		return -EINVAL;
 
 	pr_info("%s,val:%d", __func__, val);
 
-        write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_USB], USB_CHARGE_ENABLE, val);
-        write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_WLS], WLS_ST38_EN, val);
+	rc = read_property_id(bcdev, pst_usb, USB_CHARGE_ENABLE);
+	if (rc < 0)
+		return rc;
+	prev_usb = !!pst_usb->prop[USB_CHARGE_ENABLE];
+
+	rc = write_property_id(bcdev, pst_usb, USB_CHARGE_ENABLE, val);
+	if (rc < 0) {
+		pr_err("Failed to %s USB charging, rc=%d\n",
+			val ? "enable" : "disable", rc);
+		return rc;
+	}
+
+	if (!bcdev->wls_not_supported) {
+		rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_WLS],
+					WLS_ST38_EN, val);
+		if (rc < 0) {
+			pr_err("Failed to %s wireless charging, rc=%d\n",
+				val ? "enable" : "disable", rc);
+			write_property_id(bcdev, pst_usb, USB_CHARGE_ENABLE,
+					prev_usb);
+			return rc;
+		}
+	}
 
 	return count;
 }
@@ -2476,6 +2514,26 @@ static CLASS_ATTR_RW(charging_en);
  * that's already restrict_chg/restrict_cur's mechanism, so it's safe
  * on every board this driver targets, wls or not.
  */
+static int nt_set_fcc_disabled(struct battery_chg_dev *bcdev, bool disable)
+{
+	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_BATTERY];
+	bool prev = bcdev->chg_fcc_disabled;
+	u32 fcc_ua = bcdev->thermal_fcc_ua;
+	int rc;
+
+	if (!fcc_ua && !read_property_id(bcdev, pst, BATT_CHG_CTRL_LIM_MAX))
+		fcc_ua = pst->prop[BATT_CHG_CTRL_LIM_MAX];
+	if (!fcc_ua)
+		fcc_ua = DEFAULT_RESTRICT_FCC_UA;
+
+	bcdev->chg_fcc_disabled = disable;
+	rc = __battery_psy_set_charge_current(bcdev, fcc_ua);
+	if (rc < 0)
+		bcdev->chg_fcc_disabled = prev;
+
+	return rc;
+}
+
 static ssize_t charging_enabled_store(struct class *c,
 				      struct class_attribute *attr,
 				      const char *buf, size_t count)
@@ -2490,22 +2548,9 @@ static ssize_t charging_enabled_store(struct class *c,
 
 	pr_info("%s,val:%d", __func__, val);
 
-	if (val) {
-		rc = __battery_psy_set_charge_current(bcdev,
-				bcdev->thermal_fcc_ua ? bcdev->thermal_fcc_ua :
-				DEFAULT_RESTRICT_FCC_UA);
-		if (rc < 0)
-			return rc;
-		bcdev->restrict_fcc_ua = bcdev->thermal_fcc_ua ? bcdev->thermal_fcc_ua :
-				DEFAULT_RESTRICT_FCC_UA;
-		bcdev->restrict_chg_en = 0;
-	} else {
-		rc = __battery_psy_set_charge_current(bcdev, 0);
-		if (rc < 0)
-			return rc;
-		bcdev->restrict_fcc_ua = 0;
-		bcdev->restrict_chg_en = 1;
-	}
+	rc = nt_set_fcc_disabled(bcdev, !val);
+	if (rc < 0)
+		return rc;
 
 	return count;
 }
@@ -2515,9 +2560,8 @@ static ssize_t charging_enabled_show(struct class *c,
 {
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
 						battery_class);
-	bool val = !bcdev->restrict_chg_en && bcdev->restrict_fcc_ua;
 
-	return scnprintf(buf, PAGE_SIZE, "%d\n", val);
+	return scnprintf(buf, PAGE_SIZE, "%d\n", !bcdev->chg_fcc_disabled);
 }
 static CLASS_ATTR_RW(charging_enabled);
 
@@ -2535,22 +2579,9 @@ static ssize_t bypass_charging_store(struct class *c,
 
 	pr_info("%s,val:%d", __func__, val);
 
-	if (val) {
-		rc = __battery_psy_set_charge_current(bcdev, 0);
-		if (rc < 0)
-			return rc;
-		bcdev->restrict_fcc_ua = 0;
-		bcdev->restrict_chg_en = 1;
-	} else {
-		rc = __battery_psy_set_charge_current(bcdev,
-				bcdev->thermal_fcc_ua ? bcdev->thermal_fcc_ua :
-				DEFAULT_RESTRICT_FCC_UA);
-		if (rc < 0)
-			return rc;
-		bcdev->restrict_fcc_ua = bcdev->thermal_fcc_ua ? bcdev->thermal_fcc_ua :
-				DEFAULT_RESTRICT_FCC_UA;
-		bcdev->restrict_chg_en = 0;
-	}
+	rc = nt_set_fcc_disabled(bcdev, val);
+	if (rc < 0)
+		return rc;
 
 	return count;
 }
@@ -2561,8 +2592,7 @@ static ssize_t bypass_charging_show(struct class *c,
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
 						battery_class);
 
-	return scnprintf(buf, PAGE_SIZE, "%d\n",
-			bcdev->restrict_chg_en && !bcdev->restrict_fcc_ua);
+	return scnprintf(buf, PAGE_SIZE, "%d\n", bcdev->chg_fcc_disabled);
 }
 static CLASS_ATTR_RW(bypass_charging);
 #endif /* CONFIG_NOTHING */
@@ -2613,6 +2643,9 @@ static struct attribute *battery_class_attrs[] = {
 	&class_attr_wls_reverse_fod.attr,
 	&class_attr_wls_en.attr,
 	&class_attr_wls_chg_param.attr,
+#if defined(CONFIG_NT_CHG)
+	&class_attr_charging_en.attr,
+#endif
 #endif
 	NULL,
 };
