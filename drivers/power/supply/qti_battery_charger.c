@@ -2554,12 +2554,33 @@ static ssize_t wls_st38_en_store(struct class *c,
 static CLASS_ATTR_RW(wls_st38_en);
 #endif
 
+static int nt_enabled_fcc_ua(struct battery_chg_dev *bcdev, u32 *fcc_ua)
+{
+	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_BATTERY];
+	int rc;
+
+	if (bcdev->thermal_fcc_ua) {
+		*fcc_ua = bcdev->thermal_fcc_ua;
+		return 0;
+	}
+
+	rc = read_property_id(bcdev, pst, BATT_CHG_CTRL_LIM_MAX);
+	if (rc < 0)
+		return rc;
+
+	*fcc_ua = pst->prop[BATT_CHG_CTRL_LIM_MAX];
+
+	return *fcc_ua ? 0 : -ENODATA;
+}
+
 static ssize_t charging_enabled_store(struct class *c,
 				      struct class_attribute *attr,
 				      const char *buf, size_t count)
 {
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
 						battery_class);
+	u32 fcc_ua, prev_fcc_ua = bcdev->restrict_fcc_ua;
+	bool prev_en = bcdev->restrict_chg_en;
 	int rc;
 	bool val;
 
@@ -2568,15 +2589,24 @@ static ssize_t charging_enabled_store(struct class *c,
 
 	if (val) {
 		/*
-		 * Enable charging, i.e. set the restricted current back to
-		 * its default value and unset the restriction boolean flag.
+		 * Enable charging: drop the restriction first. Voting while it
+		 * is still set would clamp the request to the stale 0 uA
+		 * restriction and leave the charger at 0 uA, and with no
+		 * restriction a fixed DEFAULT_RESTRICT_FCC_UA would cap
+		 * charging at 1 A. Go back to the thermal ceiling instead.
 		 */
-		rc = __battery_psy_set_charge_current(bcdev,
-				DEFAULT_RESTRICT_FCC_UA);
+		rc = nt_enabled_fcc_ua(bcdev, &fcc_ua);
 		if (rc < 0)
 			return rc;
+
+		bcdev->restrict_chg_en = false;
 		bcdev->restrict_fcc_ua = DEFAULT_RESTRICT_FCC_UA;
-		bcdev->restrict_chg_en = 0;
+		rc = __battery_psy_set_charge_current(bcdev, fcc_ua);
+		if (rc < 0) {
+			bcdev->restrict_chg_en = prev_en;
+			bcdev->restrict_fcc_ua = prev_fcc_ua;
+			return rc;
+		}
 	} else {
 		/*
 		 * Disable charging, i.e. set the restricted current to zero
