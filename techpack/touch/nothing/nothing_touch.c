@@ -4,6 +4,9 @@
 
 static struct nothing_touch_pdata *touch_pdata;
 static struct platform_device *nt_pdev;
+/* /sys/class/touch/touch_dev/palm_sensor, the path ROM device trees expect */
+static struct class *nt_compat_class;
+static struct device *nt_compat_dev;
 static BLOCKING_NOTIFIER_HEAD(nt_game_notifier);
 static void nt_game_changed(int on);
 
@@ -291,6 +294,8 @@ int update_palm_sensor_value(int value)
 		touch_pdata->palm_value = value;
 		touch_pdata->palm_changed = true;
 		sysfs_notify(&nothing_touch_dev.dev->kobj, NULL, "palm_sensor");
+		if (nt_compat_dev)
+			sysfs_notify(&nt_compat_dev->kobj, NULL, "palm_sensor");
 	}
 	mutex_unlock(&nothing_touch_dev.palm_mutex);
 
@@ -545,6 +550,59 @@ static struct attribute *ntouch_attr_group[] = {
 	NULL,
 };
 
+/* optional: a failure here must not take down the ntouch nodes */
+static void nt_compat_create(struct nothing_touch_pdata *pdata)
+{
+	struct class *cls;
+	struct device *dev;
+	int ret;
+
+	cls = class_create(THIS_MODULE, "touch");
+	if (IS_ERR(cls)) {
+		pr_warn("%s class err:%ld\n", __func__, PTR_ERR(cls));
+		return;
+	}
+
+	dev = device_create(cls, NULL, 0, pdata, "touch_dev");
+	if (IS_ERR(dev)) {
+		pr_warn("%s device err:%ld\n", __func__, PTR_ERR(dev));
+		goto destroy_class;
+	}
+
+	ret = device_create_file(dev, &dev_attr_palm_sensor);
+	if (ret) {
+		pr_warn("%s palm_sensor err:%d\n", __func__, ret);
+		device_unregister(dev);
+		goto destroy_class;
+	}
+
+	mutex_lock(&nothing_touch_dev.palm_mutex);
+	nt_compat_class = cls;
+	nt_compat_dev = dev;
+	mutex_unlock(&nothing_touch_dev.palm_mutex);
+	return;
+
+destroy_class:
+	class_destroy(cls);
+}
+
+static void nt_compat_destroy(void)
+{
+	struct device *dev;
+
+	mutex_lock(&nothing_touch_dev.palm_mutex);
+	dev = nt_compat_dev;
+	nt_compat_dev = NULL;
+	mutex_unlock(&nothing_touch_dev.palm_mutex);
+
+	if (!dev)
+		return;
+	device_remove_file(dev, &dev_attr_palm_sensor);
+	device_unregister(dev);
+	class_destroy(nt_compat_class);
+	nt_compat_class = NULL;
+}
+
 static int nothing_touch_probe(struct platform_device *pdev)
 {
 	int i, ret = 0;
@@ -596,6 +654,7 @@ static int nothing_touch_probe(struct platform_device *pdev)
 		goto data_err;
 
 	touch_pdata = pdata;
+	nt_compat_create(pdata);
 	pr_info("%s probe success\n", __func__);
 	return 0;
 
@@ -619,6 +678,7 @@ static int nothing_touch_remove(struct platform_device *pdev)
 	int i;
 	struct nothing_touch_pdata *pdata = touch_pdata;
 
+	nt_compat_destroy();
 	touch_pdata = NULL;
 	sysfs_remove_group(&nothing_touch_dev.dev->kobj,
 			   &nothing_touch_dev.attrs);
