@@ -2560,36 +2560,42 @@ static inline int f2fs_test_bit(unsigned int nr, char *addr)
 
 	addr += (nr >> 3);
 	mask = 1 << (7 - (nr & 0x07));
-	return mask & *addr;
+	return mask & READ_ONCE(*addr);
 }
 
 static inline void f2fs_set_bit(unsigned int nr, char *addr)
 {
 	int mask;
+	char val;
 
 	addr += (nr >> 3);
 	mask = 1 << (7 - (nr & 0x07));
-	*addr |= mask;
+	val = READ_ONCE(*addr);
+	WRITE_ONCE(*addr, val | mask);
 }
 
 static inline void f2fs_clear_bit(unsigned int nr, char *addr)
 {
 	int mask;
+	char val;
 
 	addr += (nr >> 3);
 	mask = 1 << (7 - (nr & 0x07));
-	*addr &= ~mask;
+	val = READ_ONCE(*addr);
+	WRITE_ONCE(*addr, val & ~mask);
 }
 
 static inline int f2fs_test_and_set_bit(unsigned int nr, char *addr)
 {
 	int mask;
 	int ret;
+	char val;
 
 	addr += (nr >> 3);
 	mask = 1 << (7 - (nr & 0x07));
-	ret = mask & *addr;
-	*addr |= mask;
+	val = READ_ONCE(*addr);
+	ret = mask & val;
+	WRITE_ONCE(*addr, val | mask);
 	return ret;
 }
 
@@ -2597,21 +2603,25 @@ static inline int f2fs_test_and_clear_bit(unsigned int nr, char *addr)
 {
 	int mask;
 	int ret;
+	char val;
 
 	addr += (nr >> 3);
 	mask = 1 << (7 - (nr & 0x07));
-	ret = mask & *addr;
-	*addr &= ~mask;
+	val = READ_ONCE(*addr);
+	ret = mask & val;
+	WRITE_ONCE(*addr, val & ~mask);
 	return ret;
 }
 
 static inline void f2fs_change_bit(unsigned int nr, char *addr)
 {
 	int mask;
+	char val;
 
 	addr += (nr >> 3);
 	mask = 1 << (7 - (nr & 0x07));
-	*addr ^= mask;
+	val = READ_ONCE(*addr);
+	WRITE_ONCE(*addr, val ^ mask);
 }
 
 /*
