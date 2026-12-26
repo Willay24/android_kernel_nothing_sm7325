@@ -164,7 +164,6 @@ enum usb_property_id {
 	USB_CHARGE_ENABLE,
 	USB_SLOWCHARGE_ENABLE,
 	USB_CHARGE_POWER,
-	F_ACTIVE,
 	USB_PROP_MAX,
 };
 
@@ -334,7 +333,6 @@ struct battery_chg_dev {
 	bool				input_present;
 	int				pre_capacity;
 	bool				error_prop;
-	bool				flash_active_unsupported;
 	/* Nothing OS charger extensions */
 	struct work_struct		nt_update_event;
 	struct proc_dir_entry		*nt_proc_dir;
@@ -611,9 +609,10 @@ int qti_battery_charger_get_prop(const char *name,
 		return -ENODEV;
 
 	bcdev = power_supply_get_drvdata(psy);
-	power_supply_put(psy);
 	if (!bcdev)
 		return -ENODEV;
+
+	power_supply_put(psy);
 
 	switch (prop_id) {
 	case BATTERY_RESISTANCE:
@@ -629,62 +628,6 @@ int qti_battery_charger_get_prop(const char *name,
 	return rc;
 }
 EXPORT_SYMBOL(qti_battery_charger_get_prop);
-
-/**
- * qti_battery_charger_set_prop() - Sets the property being requested
- *
- * @name: Power supply name
- * @prop_id: Property id to be written
- * @val: Value to write
- *
- * FLASH_ACTIVE tells the charger firmware that the flash or torch is in use.
- *
- * Return: 0 if success, negative on error.
- */
-int qti_battery_charger_set_prop(const char *name,
-				enum battery_charger_prop prop_id, int val)
-{
-	struct power_supply *psy;
-	struct battery_chg_dev *bcdev;
-	struct psy_state *pst;
-	int rc = 0;
-
-	if (prop_id >= BATTERY_CHARGER_PROP_MAX)
-		return -EINVAL;
-
-	if (strcmp(name, "battery") && strcmp(name, "usb") &&
-	    strcmp(name, "wireless"))
-		return -EINVAL;
-
-	psy = power_supply_get_by_name(name);
-	if (!psy)
-		return -ENODEV;
-
-	bcdev = power_supply_get_drvdata(psy);
-	power_supply_put(psy);
-	if (!bcdev)
-		return -ENODEV;
-
-	switch (prop_id) {
-	case FLASH_ACTIVE:
-		if (bcdev->flash_active_unsupported)
-			return -EOPNOTSUPP;
-
-		pst = &bcdev->psy_list[PSY_TYPE_USB];
-		rc = write_property_id(bcdev, pst, F_ACTIVE, val);
-		if (rc == -ENODATA) {
-			pr_info("FLASH_ACTIVE is not supported by the charger firmware\n");
-			bcdev->flash_active_unsupported = true;
-			rc = -EOPNOTSUPP;
-		}
-		break;
-	default:
-		break;
-	}
-
-	return rc;
-}
-EXPORT_SYMBOL_GPL(qti_battery_charger_set_prop);
 
 static bool validate_message(struct battery_chg_dev *bcdev,
 			struct battery_charger_resp_msg *resp_msg, size_t len)
@@ -2213,29 +2156,6 @@ static ssize_t resistance_show(struct class *c,
 }
 static CLASS_ATTR_RO(resistance);
 
-static ssize_t flash_active_show(struct class *c, struct class_attribute *attr,
-				 char *buf)
-{
-	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
-						battery_class);
-	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_USB];
-	int rc;
-
-	if (bcdev->flash_active_unsupported)
-		return -EOPNOTSUPP;
-
-	rc = read_property_id(bcdev, pst, F_ACTIVE);
-	if (rc == -ENODATA) {
-		bcdev->flash_active_unsupported = true;
-		return -EOPNOTSUPP;
-	}
-	if (rc < 0)
-		return rc;
-
-	return scnprintf(buf, PAGE_SIZE, "%u\n", pst->prop[F_ACTIVE]);
-}
-static CLASS_ATTR_RO(flash_active);
-
 static ssize_t soh_show(struct class *c, struct class_attribute *attr,
 			char *buf)
 {
@@ -2954,7 +2874,6 @@ static void nt_proc_init(struct battery_chg_dev *bcdev)
 static struct attribute *battery_class_attrs[] = {
 	&class_attr_soh.attr,
 	&class_attr_resistance.attr,
-	&class_attr_flash_active.attr,
 	&class_attr_moisture_detection_status.attr,
 	&class_attr_moisture_detection_en.attr,
 	&class_attr_wireless_boost_en.attr,
@@ -2993,7 +2912,6 @@ ATTRIBUTE_GROUPS(battery_class);
 static struct attribute *battery_class_no_wls_attrs[] = {
 	&class_attr_soh.attr,
 	&class_attr_resistance.attr,
-	&class_attr_flash_active.attr,
 	&class_attr_moisture_detection_status.attr,
 	&class_attr_moisture_detection_en.attr,
 	&class_attr_fake_soc.attr,
