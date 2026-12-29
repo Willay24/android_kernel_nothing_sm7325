@@ -30,6 +30,7 @@
 #include <linux/shmem_fs.h>
 #include <linux/mmu_notifier.h>
 #include <linux/uio.h>
+#include <linux/freezer.h>
 #include <asm/tlb.h>
 
 #include "internal.h"
@@ -339,6 +340,14 @@ static int madvise_cold_or_pageout_pte_range(pmd_t *pmd,
 	if (fatal_signal_pending(current))
 		return -EINTR;
 
+	/*
+	 * Pageout reclaim can take a long time. Abort the walk when
+	 * freezing so the task can return to userspace and enter the
+	 * refrigerator for suspend.
+	 */
+	if (pageout && freezing(current))
+		return -EINTR;
+
 	pageout_anon_only_filter = pageout && !vma_is_anonymous(vma) &&
 					!can_do_file_pageout(vma);
 
@@ -591,6 +600,9 @@ static long madvise_pageout(struct vm_area_struct *vma,
 	 */
 	if (!vma_is_anonymous(vma) && (!can_do_file_pageout(vma) &&
 				(vma->vm_flags & VM_MAYSHARE)))
+		return 0;
+
+	if (freezing(current))
 		return 0;
 
 	lru_add_drain();
