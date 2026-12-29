@@ -51,6 +51,9 @@
 #define FTS_SUSPEND_LEVEL 1     /* Early-suspend level */
 #endif
 #include "focaltech_core.h"
+#ifdef CONFIG_TOUCHSCREEN_NT_TOUCHFEATURE
+#include "../../../../techpack/touch/nothing/nothing_touch.h"
+#endif
 
 /*****************************************************************************
 * Private constant and macro definitions using #define
@@ -1775,6 +1778,184 @@ static void fts_ts_late_resume(struct early_suspend *handler)
 }
 #endif
 
+#ifdef CONFIG_TOUCHSCREEN_NT_TOUCHFEATURE
+#define PANEL_ORIENTATION_DEGREE_90     1
+#define PANEL_ORIENTATION_DEGREE_270    3
+
+static struct nothing_touch_interface fts_nt_intf;
+static bool fts_nt_gesture_dirty;
+
+static bool fts_nt_mode_supported(int mode)
+{
+    switch (mode) {
+    case NT_Panel_Orientation:
+    case NT_Fod_Enable:
+    case NT_Aod_Enable:
+    case NT_Doubletap_Mode:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void fts_nt_apply(struct fts_ts_data *ts_data)
+{
+    if (ts_data->suspended || ts_data->fw_loading)
+        return;
+
+    mutex_lock(&ts_data->input_dev->mutex);
+    if (fts_nt_gesture_dirty) {
+        ts_data->gesture_support =
+            fts_nt_intf.touch_mode[NT_Fod_Enable][NT_GET_CUR_VALUE] ||
+            fts_nt_intf.touch_mode[NT_Aod_Enable][NT_GET_CUR_VALUE] ||
+            fts_nt_intf.touch_mode[NT_Doubletap_Mode][NT_GET_CUR_VALUE];
+        fts_nt_gesture_dirty = false;
+    }
+    /* write disabled modes too, fts_ex_mode_recovery() only re-enables */
+    if (fts_write_reg(FTS_REG_GLOVE_MODE_EN, ts_data->glove_mode) < 0)
+        FTS_ERROR("nt: set glove mode %d fail", ts_data->glove_mode);
+    if (fts_write_reg(FTS_REG_CHARGER_MODE_EN, ts_data->charger_mode) < 0)
+        FTS_ERROR("nt: set charger mode %d fail", ts_data->charger_mode);
+    if (fts_write_reg(FTS_REG_EDGE_MODE_EN, ts_data->edge_mode) < 0)
+        FTS_ERROR("nt: set edge mode %d fail", ts_data->edge_mode);
+    mutex_unlock(&ts_data->input_dev->mutex);
+}
+
+static int fts_nt_set_mode_value(int mode, int value)
+{
+    struct fts_ts_data *ts_data = fts_data;
+
+    if (!fts_nt_mode_supported(mode))
+        return -EOPNOTSUPP;
+
+    value = clamp(value, fts_nt_intf.touch_mode[mode][NT_GET_MIN_VALUE],
+                  fts_nt_intf.touch_mode[mode][NT_GET_MAX_VALUE]);
+    fts_nt_intf.touch_mode[mode][NT_SET_CUR_VALUE] = value;
+    fts_nt_intf.touch_mode[mode][NT_GET_CUR_VALUE] = value;
+
+    if (mode == NT_Panel_Orientation) {
+        if (value == PANEL_ORIENTATION_DEGREE_90)
+            ts_data->edge_mode = 1;
+        else if (value == PANEL_ORIENTATION_DEGREE_270)
+            ts_data->edge_mode = 2;
+        else
+            ts_data->edge_mode = 0;
+    } else {
+        fts_nt_gesture_dirty = true;
+    }
+
+    fts_nt_apply(ts_data);
+    return 0;
+}
+
+static int fts_nt_get_mode_value(int mode, int value_type)
+{
+    if (mode < 0 || mode >= NT_Mode_NUM ||
+        value_type < 0 || value_type >= NT_VALUE_TYPE_SIZE)
+        return -EINVAL;
+
+    return fts_nt_intf.touch_mode[mode][value_type];
+}
+
+static int fts_nt_get_mode_all(int mode, int *value)
+{
+    if (mode < 0 || mode >= NT_Mode_NUM)
+        return -EINVAL;
+
+    value[0] = fts_nt_intf.touch_mode[mode][NT_GET_CUR_VALUE];
+    value[1] = fts_nt_intf.touch_mode[mode][NT_GET_DEF_VALUE];
+    value[2] = fts_nt_intf.touch_mode[mode][NT_GET_MIN_VALUE];
+    value[3] = fts_nt_intf.touch_mode[mode][NT_GET_MAX_VALUE];
+    return 0;
+}
+
+static int fts_nt_reset_mode(int mode)
+{
+    if (mode == NT_Game_Mode)
+        return 0;
+
+    if (!fts_nt_mode_supported(mode))
+        return -EOPNOTSUPP;
+
+    return fts_nt_set_mode_value(mode,
+                                 fts_nt_intf.touch_mode[mode][NT_GET_DEF_VALUE]);
+}
+
+static int fts_nt_get_tune(int tune)
+{
+    switch (tune) {
+    case NT_TUNE_GLOVE:
+        return fts_data->glove_mode;
+    case NT_TUNE_CHARGER:
+        return fts_data->charger_mode;
+    case NT_TUNE_EDGE:
+        return fts_data->edge_mode;
+    default:
+        return -EINVAL;
+    }
+}
+
+static int fts_nt_set_tune(int tune, int value)
+{
+    struct fts_ts_data *ts_data = fts_data;
+
+    switch (tune) {
+    case NT_TUNE_GLOVE:
+        ts_data->glove_mode = value;
+        break;
+    case NT_TUNE_CHARGER:
+        ts_data->charger_mode = value;
+        break;
+    case NT_TUNE_EDGE:
+        ts_data->edge_mode = value;
+        break;
+    default:
+        return -EINVAL;
+    }
+
+    /* writes now, or on resume if the panel is suspended */
+    fts_nt_apply(ts_data);
+    return 0;
+}
+
+static char fts_nt_touch_vendor_read(void)
+{
+    return '3';
+}
+
+static void fts_nt_set_range(int mode, int max, int def)
+{
+    fts_nt_intf.touch_mode[mode][NT_GET_MAX_VALUE] = max;
+    fts_nt_intf.touch_mode[mode][NT_GET_MIN_VALUE] = 0;
+    fts_nt_intf.touch_mode[mode][NT_GET_DEF_VALUE] = def;
+    fts_nt_intf.touch_mode[mode][NT_SET_CUR_VALUE] = def;
+    fts_nt_intf.touch_mode[mode][NT_GET_CUR_VALUE] = def;
+}
+
+static void fts_nt_register(struct fts_ts_data *ts_data)
+{
+    int ret;
+
+    memset(&fts_nt_intf, 0, sizeof(fts_nt_intf));
+    fts_nt_set_range(NT_Panel_Orientation, PANEL_ORIENTATION_DEGREE_270, 0);
+    fts_nt_set_range(NT_Fod_Enable, 1, ts_data->gesture_support);
+    fts_nt_set_range(NT_Aod_Enable, 1, ts_data->gesture_support);
+    fts_nt_set_range(NT_Doubletap_Mode, 1, ts_data->gesture_support);
+
+    fts_nt_intf.get_tune = fts_nt_get_tune;
+    fts_nt_intf.set_tune = fts_nt_set_tune;
+    fts_nt_intf.set_mode_value = fts_nt_set_mode_value;
+    fts_nt_intf.get_mode_value = fts_nt_get_mode_value;
+    fts_nt_intf.get_mode_all = fts_nt_get_mode_all;
+    fts_nt_intf.reset_mode = fts_nt_reset_mode;
+    fts_nt_intf.touch_vendor_read = fts_nt_touch_vendor_read;
+
+    ret = nothing_touch_register_interface(0, &fts_nt_intf);
+    if (ret)
+        FTS_ERROR("nothing_touch register fail: %d", ret);
+}
+#endif /* CONFIG_TOUCHSCREEN_NT_TOUCHFEATURE */
+
 static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
 {
     int ret = 0;
@@ -1957,6 +2138,10 @@ static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
     register_early_suspend(&ts_data->early_suspend);
 #endif
 
+#ifdef CONFIG_TOUCHSCREEN_NT_TOUCHFEATURE
+    fts_nt_register(ts_data);
+#endif
+
     FTS_FUNC_EXIT();
     return 0;
 
@@ -1992,6 +2177,9 @@ static int fts_ts_remove_entry(struct fts_ts_data *ts_data)
 {
     FTS_FUNC_ENTER();
 
+#ifdef CONFIG_TOUCHSCREEN_NT_TOUCHFEATURE
+    nothing_touch_unregister_interface(0, &fts_nt_intf);
+#endif
     cancel_work_sync(&fts_data->resume_work);
     fts_point_report_check_exit(ts_data);
     fts_release_apk_debug_channel(ts_data);
@@ -2133,6 +2321,10 @@ static int fts_ts_resume(struct device *dev)
     if (ts_data->gesture_support) {
         fts_gesture_resume(ts_data);
     }
+
+#ifdef CONFIG_TOUCHSCREEN_NT_TOUCHFEATURE
+    fts_nt_apply(ts_data);
+#endif
 
     FTS_FUNC_EXIT();
     ts_data->blank_up = 0;

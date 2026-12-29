@@ -342,7 +342,7 @@ int fts_ex_mode_recovery(struct fts_ts_data *ts_data)
     }
 
     if (ts_data->edge_mode) {
-        fts_ex_mode_switch(MODE_EDGE, ENABLE);
+        fts_ex_mode_switch(MODE_EDGE, ts_data->edge_mode);
     }
     return 0;
 }

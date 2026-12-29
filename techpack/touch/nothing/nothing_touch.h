@@ -85,7 +85,15 @@ enum NT_MODE_TYPE {
 	NT_Mode_NUM = 20,
 };
 
+enum NT_TUNE {
+	NT_TUNE_GLOVE,
+	NT_TUNE_CHARGER,
+	NT_TUNE_EDGE,
+};
+
 struct nothing_touch_interface {
+	int (*get_tune)(int tune);
+	int (*set_tune)(int tune, int value);
 	int touch_mode[NT_Mode_NUM][NT_VALUE_TYPE_SIZE];
 	int (*set_mode_value)(int mode, int value);
 	int (*set_mode_long_value)(int mode, int value_len, int *value);
@@ -132,5 +140,8 @@ extern int update_prox_sensor_value(int value);
 
 extern int nothing_touch_register_interface(int touch_id,
 						struct nothing_touch_interface *data);
+
+extern void nothing_touch_unregister_interface(int touch_id,
+		const struct nothing_touch_interface *data);
 
 #endif /* __NOTHING_TOUCH_H */

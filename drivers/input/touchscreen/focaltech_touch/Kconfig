@@ -12,3 +12,10 @@ config TOUCHSCREEN_FTS_DIRECTORY
 	string "Focaltech ts directory name"
 	default "focaltech_touch"
 	depends on TOUCHSCREEN_FTS
+
+config TOUCHSCREEN_NT_TOUCHFEATURE
+	bool "Focaltech Nothing touch features"
+	depends on TOUCHSCREEN_FTS && ARCH_LAHAINA
+	help
+	  Say Y here to enable Nothing touch features.
+	  If unsure, say N.
