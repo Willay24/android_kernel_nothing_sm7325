@@ -89,6 +89,11 @@ enum NT_TUNE {
 	NT_TUNE_GLOVE,
 	NT_TUNE_CHARGER,
 	NT_TUNE_EDGE,
+	NT_TUNE_GAME,
+	NT_TUNE_DEADZONE,
+	NT_TUNE_SLOP,
+	NT_TUNE_RETAP,
+	NT_TUNE_NUM,
 };
 
 struct nothing_touch_interface {

@@ -59,6 +59,7 @@
 #include <linux/version.h>
 #include <linux/types.h>
 #include <linux/sched.h>
+#include <linux/pm_qos.h>
 #include <linux/kthread.h>
 #include <linux/dma-mapping.h>
 #include "focaltech_common.h"
@@ -178,6 +179,22 @@ struct fts_fod_info {
     u8 fp_down_report;
 };
 
+#define FTS_FILTER_SLOTS    16
+#define FTS_RETAP_RADIUS    40
+#define FTS_GAME_QOS_US     100
+
+struct fts_slot_filter {
+    u16 down_x;
+    u16 down_y;
+    u16 last_x;
+    u16 last_y;
+    unsigned long up_jiffies;
+    bool active;
+    bool ignored;
+    bool moved;
+    bool released;
+};
+
 struct fts_ts_data {
     struct i2c_client *client;
     struct spi_device *spi;
@@ -214,6 +231,12 @@ struct fts_ts_data {
     bool glove_mode;
     bool cover_mode;
     bool charger_mode;      /* manual override from sysfs / nothing_touch */
+    bool game_mode;
+    int edge_deadzone;
+    int tap_slop;
+    int retap_ms;
+    struct fts_slot_filter filter[FTS_FILTER_SLOTS];
+    struct pm_qos_request pm_qos;
     int charger_status;     /* -1: unknown, 0: unplugged, 1: powered */
     struct work_struct power_supply_work;
     struct notifier_block power_supply_notifier;
