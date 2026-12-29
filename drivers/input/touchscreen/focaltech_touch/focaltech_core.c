@@ -423,6 +423,9 @@ static void fts_show_touch_buffer(u8 *data, u32 datalen)
     }
 }
 
+static void fts_game_qos(struct fts_ts_data *ts_data, bool busy);
+static void fts_filter_frame_end(struct fts_ts_data *ts_data, u32 seen);
+
 void fts_release_all_finger(void)
 {
     struct fts_ts_data *ts_data = fts_data;
@@ -443,6 +446,8 @@ void fts_release_all_finger(void)
 #endif
     input_report_key(input_dev, BTN_TOUCH, 0);
     input_sync(input_dev);
+    fts_filter_frame_end(ts_data, 0);
+    fts_game_qos(ts_data, false);
 
 #if FTS_PEN_EN
     input_report_key(ts_data->pen_dev, BTN_TOOL_PEN, 0);
@@ -498,6 +503,72 @@ static int fts_input_report_key(struct fts_ts_data *ts_data, struct ts_event *ke
 }
 
 #if FTS_MT_PROTOCOL_B_EN
+static void fts_game_qos(struct fts_ts_data *ts_data, bool busy)
+{
+    if (pm_qos_request_active(&ts_data->pm_qos))
+        pm_qos_update_request(&ts_data->pm_qos, busy ?
+                              FTS_GAME_QOS_US : PM_QOS_DEFAULT_VALUE);
+}
+
+/* returns false when the contact must not reach userspace */
+static bool fts_filter_contact(struct fts_ts_data *ts_data,
+                               struct ts_event *event)
+{
+    struct fts_slot_filter *slot = &ts_data->filter[event->id];
+    int x = event->x;
+    int y = event->y;
+
+    if (!slot->active) {
+        slot->active = true;
+        slot->moved = false;
+        slot->down_x = x;
+        slot->down_y = y;
+        /* only new contacts are judged, a swipe into the edge still works */
+        slot->ignored = ts_data->edge_deadzone &&
+            (x < ts_data->edge_deadzone ||
+             x > (int)ts_data->pdata->x_max - ts_data->edge_deadzone);
+        if (ts_data->retap_ms && slot->released &&
+            time_before(jiffies, slot->up_jiffies +
+                        msecs_to_jiffies(ts_data->retap_ms)) &&
+            abs(x - slot->last_x) < FTS_RETAP_RADIUS &&
+            abs(y - slot->last_y) < FTS_RETAP_RADIUS)
+            slot->ignored = true;
+    }
+
+    slot->last_x = x;
+    slot->last_y = y;
+    if (slot->ignored)
+        return false;
+
+    if (!slot->moved && !ts_data->game_mode &&
+        abs(x - slot->down_x) <= ts_data->tap_slop &&
+        abs(y - slot->down_y) <= ts_data->tap_slop) {
+        event->x = slot->down_x;
+        event->y = slot->down_y;
+    } else {
+        slot->moved = true;
+    }
+    return true;
+}
+
+static void fts_filter_frame_end(struct fts_ts_data *ts_data, u32 seen)
+{
+    int i;
+
+    for (i = 0; i < FTS_FILTER_SLOTS; i++) {
+        struct fts_slot_filter *slot = &ts_data->filter[i];
+
+        if (!slot->active || (seen & BIT(i)))
+            continue;
+        slot->active = false;
+        /* a rejected bounce must not extend its own window */
+        if (!slot->ignored) {
+            slot->released = true;
+            slot->up_jiffies = jiffies;
+        }
+    }
+}
+
 static int fts_input_report_b(struct fts_ts_data *ts_data, struct ts_event *events)
 {
     int i = 0;
@@ -506,6 +577,7 @@ static int fts_input_report_b(struct fts_ts_data *ts_data, struct ts_event *even
     u32 max_touch_num = ts_data->pdata->max_touch_number;
     bool touch_event_coordinate = false;
     struct input_dev *input_dev = ts_data->input_dev;
+    u32 seen = 0;
 
     for (i = 0; i < ts_data->touch_event_num; i++) {
         if (fts_input_report_key(ts_data, &events[i]) == 0) {
@@ -513,6 +585,15 @@ static int fts_input_report_b(struct fts_ts_data *ts_data, struct ts_event *even
         }
 
         touch_event_coordinate = true;
+        if (EVENT_DOWN(events[i].flag)) {
+            seen |= BIT(events[i].id);
+            if (!fts_filter_contact(ts_data, &events[i]))
+                continue;
+        } else if (ts_data->filter[events[i].id].ignored &&
+                   ts_data->filter[events[i].id].active) {
+            continue;
+        }
+
         if (EVENT_DOWN(events[i].flag)) {
             input_mt_slot(input_dev, events[i].id);
             input_mt_report_slot_state(input_dev, MT_TOOL_FINGER, true);
@@ -560,6 +641,7 @@ static int fts_input_report_b(struct fts_ts_data *ts_data, struct ts_event *even
 
     ts_data->touch_points = touch_down_point_cur;
     input_sync(input_dev);
+    fts_filter_frame_end(ts_data, seen);
     return 0;
 }
 #else
@@ -948,6 +1030,8 @@ static irqreturn_t fts_irq_handler(int irq, void *data)
     ts_data->intr_jiffies = jiffies;
     fts_prc_queue_work(ts_data);
     fts_irq_read_report(ts_data);
+    /* keep the CPU out of deep idle between frames while a finger is down */
+    fts_game_qos(ts_data, ts_data->game_mode && ts_data->touch_points);
     if (ts_data->touch_analysis_support && ts_data->ta_flag) {
         ts_data->ta_flag = 0;
         if (ts_data->ta_buf && ts_data->ta_size)
@@ -1891,6 +1975,14 @@ static int fts_nt_get_tune(int tune)
         return fts_data->charger_mode;
     case NT_TUNE_EDGE:
         return fts_data->edge_mode;
+    case NT_TUNE_GAME:
+        return fts_data->game_mode;
+    case NT_TUNE_DEADZONE:
+        return fts_data->edge_deadzone;
+    case NT_TUNE_SLOP:
+        return fts_data->tap_slop;
+    case NT_TUNE_RETAP:
+        return fts_data->retap_ms;
     default:
         return -EINVAL;
     }
@@ -1910,6 +2002,20 @@ static int fts_nt_set_tune(int tune, int value)
     case NT_TUNE_EDGE:
         ts_data->edge_mode = value;
         break;
+    case NT_TUNE_GAME:
+        ts_data->game_mode = value;
+        if (!value)
+            fts_game_qos(ts_data, false);
+        return 0;
+    case NT_TUNE_DEADZONE:
+        ts_data->edge_deadzone = value;
+        return 0;
+    case NT_TUNE_SLOP:
+        ts_data->tap_slop = value;
+        return 0;
+    case NT_TUNE_RETAP:
+        ts_data->retap_ms = value;
+        return 0;
     default:
         return -EINVAL;
     }
@@ -1936,6 +2042,9 @@ static void fts_nt_set_range(int mode, int max, int def)
 static void fts_nt_register(struct fts_ts_data *ts_data)
 {
     int ret;
+
+    pm_qos_add_request(&ts_data->pm_qos, PM_QOS_CPU_DMA_LATENCY,
+                       PM_QOS_DEFAULT_VALUE);
 
     memset(&fts_nt_intf, 0, sizeof(fts_nt_intf));
     fts_nt_set_range(NT_Panel_Orientation, PANEL_ORIENTATION_DEGREE_270, 0);
@@ -2254,6 +2363,9 @@ static int fts_ts_remove_entry(struct fts_ts_data *ts_data)
 
 #ifdef CONFIG_TOUCHSCREEN_NT_TOUCHFEATURE
     nothing_touch_unregister_interface(0, &fts_nt_intf);
+    ts_data->game_mode = false;
+    synchronize_irq(ts_data->irq);
+    pm_qos_remove_request(&ts_data->pm_qos);
 #endif
     fts_power_supply_exit(ts_data);
     cancel_work_sync(&fts_data->resume_work);

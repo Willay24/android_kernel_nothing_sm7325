@@ -327,6 +327,16 @@ NT_SHOW_ATTR(panel_color, panel_color_read, "%c")
 NT_SHOW_ATTR(panel_display, panel_display_read, "%c")
 NT_SHOW_ATTR(touch_vendor, touch_vendor_read, "%c")
 
+static const int nt_tune_max[NT_TUNE_NUM] = {
+	[NT_TUNE_GLOVE] = 1,
+	[NT_TUNE_CHARGER] = 1,
+	[NT_TUNE_EDGE] = 2,
+	[NT_TUNE_GAME] = 1,
+	[NT_TUNE_DEADZONE] = 100,
+	[NT_TUNE_SLOP] = 30,
+	[NT_TUNE_RETAP] = 100,
+};
+
 static ssize_t tune_show(struct device *dev, int tune, char *buf)
 {
 	struct nothing_touch_pdata *pdata = dev_get_drvdata(dev);
@@ -350,7 +360,7 @@ static ssize_t tune_store(struct device *dev, int tune, const char *buf,
 	if (ret)
 		return ret;
 
-	if (value < 0 || value > (tune == NT_TUNE_EDGE ? 2 : 1))
+	if (value < 0 || value > nt_tune_max[tune])
 		return -EINVAL;
 
 	ret = -ENODEV;
@@ -378,6 +388,10 @@ static DEVICE_ATTR_RW(_name)
 NT_TUNE_ATTR(glove_mode, NT_TUNE_GLOVE);
 NT_TUNE_ATTR(charger_mode, NT_TUNE_CHARGER);
 NT_TUNE_ATTR(edge_mode, NT_TUNE_EDGE);
+NT_TUNE_ATTR(game_mode, NT_TUNE_GAME);
+NT_TUNE_ATTR(edge_deadzone, NT_TUNE_DEADZONE);
+NT_TUNE_ATTR(tap_slop, NT_TUNE_SLOP);
+NT_TUNE_ATTR(retap_ms, NT_TUNE_RETAP);
 
 static DEVICE_ATTR(palm_sensor, (S_IRUGO | S_IWUSR | S_IWGRP),
 		   palm_sensor_show, palm_sensor_store);
@@ -394,6 +408,10 @@ static struct attribute *ntouch_attr_group[] = {
 	&dev_attr_glove_mode.attr,
 	&dev_attr_charger_mode.attr,
 	&dev_attr_edge_mode.attr,
+	&dev_attr_game_mode.attr,
+	&dev_attr_edge_deadzone.attr,
+	&dev_attr_tap_slop.attr,
+	&dev_attr_retap_ms.attr,
 	&dev_attr_palm_sensor.attr,
 	&dev_attr_prox_sensor.attr,
 	&dev_attr_touch_mode.attr,
