@@ -2747,11 +2747,7 @@ static int __init goodix_ts_core_init(void)
 	struct device_node *np;
 	bool focaltech_found = false;
 
-	np = of_find_compatible_node(NULL, NULL, "focaltech,fts");
-	if (!np)
-		np = of_find_compatible_node(NULL, NULL, "focaltech,ft3680");
-	if (!np)
-		np = of_find_compatible_node(NULL, NULL, "focaltech,ft8006s");
+	np = of_find_compatible_node(NULL, NULL, "focaltech,fts_ts");
 	if (np) {
 		focaltech_found = of_device_is_available(np);
 		of_node_put(np);
