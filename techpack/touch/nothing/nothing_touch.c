@@ -46,7 +46,12 @@ static long nothing_touch_dev_ioctl(struct file *file, unsigned int cmd,
 		return -ENODEV;
 	}
 
-	pr_info("%s cmd:%d, touchId:%d, mode:%d, value:%d\n", __func__,
+	if (buf[1] < 0 || buf[1] >= NT_Mode_NUM) {
+		mutex_unlock(&dev->mutex);
+		return -EINVAL;
+	}
+
+	pr_debug("%s cmd:%d, touchId:%d, mode:%d, value:%d\n", __func__,
 		user_cmd, buf[0], buf[1], buf[2]);
 
 	switch (user_cmd) {
@@ -143,38 +148,35 @@ int nothing_touch_register_interface(int touch_id,
 	if (!touch_data)
 		return -ENODEV;
 
+	/* one controller per slot: never mix callbacks of two drivers */
 	mutex_lock(&nothing_touch_dev.mutex);
-	if (data->set_mode_value)
-		touch_data->set_mode_value = data->set_mode_value;
-	if (data->get_mode_value)
-		touch_data->get_mode_value = data->get_mode_value;
-	if (data->reset_mode)
-		touch_data->reset_mode = data->reset_mode;
-	if (data->get_mode_all)
-		touch_data->get_mode_all = data->get_mode_all;
-	if (data->set_mode_long_value)
-		touch_data->set_mode_long_value = data->set_mode_long_value;
-	if (data->palm_sensor_read)
-		touch_data->palm_sensor_read = data->palm_sensor_read;
-	if (data->palm_sensor_write)
-		touch_data->palm_sensor_write = data->palm_sensor_write;
-	if (data->prox_sensor_read)
-		touch_data->prox_sensor_read = data->prox_sensor_read;
-	if (data->prox_sensor_write)
-		touch_data->prox_sensor_write = data->prox_sensor_write;
-	if (data->panel_vendor_read)
-		touch_data->panel_vendor_read = data->panel_vendor_read;
-	if (data->panel_color_read)
-		touch_data->panel_color_read = data->panel_color_read;
-	if (data->panel_display_read)
-		touch_data->panel_display_read = data->panel_display_read;
-	if (data->touch_vendor_read)
-		touch_data->touch_vendor_read = data->touch_vendor_read;
+	if (touch_data->set_mode_value) {
+		mutex_unlock(&nothing_touch_dev.mutex);
+		return -EBUSY;
+	}
+	*touch_data = *data;
 	mutex_unlock(&nothing_touch_dev.mutex);
 
+	pr_info("%s: slot %d registered\n", __func__, touch_id);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(nothing_touch_register_interface);
+
+void nothing_touch_unregister_interface(int touch_id,
+		const struct nothing_touch_interface *data)
+{
+	struct nothing_touch_interface *touch_data;
+
+	if (!touch_pdata || touch_id < 0 || touch_id >= NT_MAX_TOUCH_ID)
+		return;
+
+	mutex_lock(&nothing_touch_dev.mutex);
+	touch_data = touch_pdata->touch_data[touch_id];
+	if (touch_data->set_mode_value == data->set_mode_value)
+		memset(touch_data, 0, sizeof(*touch_data));
+	mutex_unlock(&nothing_touch_dev.mutex);
+}
+EXPORT_SYMBOL_GPL(nothing_touch_unregister_interface);
 
 int update_palm_sensor_value(int value)
 {
@@ -229,10 +231,13 @@ static ssize_t _name##_show(struct device *dev, \
 		struct device_attribute *attr, char *buf) \
 { \
 	struct nothing_touch_pdata *pdata = dev_get_drvdata(dev); \
-	if (!pdata->touch_data[0]->_func) \
-		return -ENODEV; \
-	return snprintf(buf, PAGE_SIZE, _fmt "\n", \
-			pdata->touch_data[0]->_func()); \
+	ssize_t len = -ENODEV; \
+	mutex_lock(&pdata->device->mutex); \
+	if (pdata->touch_data[0]->_func) \
+		len = snprintf(buf, PAGE_SIZE, _fmt "\n", \
+			       pdata->touch_data[0]->_func()); \
+	mutex_unlock(&pdata->device->mutex); \
+	return len; \
 }
 
 NT_SHOW_SENSOR(palm_sensor, palm)
@@ -242,30 +247,36 @@ static ssize_t palm_sensor_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t count)
 {
 	unsigned int input;
+	int ret = -ENODEV;
 	struct nothing_touch_pdata *pdata = dev_get_drvdata(dev);
 
 	if (kstrtouint(buf, 0, &input))
 		return -EINVAL;
 
+	mutex_lock(&pdata->device->mutex);
 	if (pdata->touch_data[0]->palm_sensor_write)
-		pdata->touch_data[0]->palm_sensor_write(!!input);
+		ret = pdata->touch_data[0]->palm_sensor_write(!!input);
+	mutex_unlock(&pdata->device->mutex);
 
-	return count;
+	return ret < 0 ? ret : count;
 }
 
 static ssize_t prox_sensor_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t count)
 {
 	unsigned int input;
+	int ret = -ENODEV;
 	struct nothing_touch_pdata *pdata = dev_get_drvdata(dev);
 
 	if (kstrtouint(buf, 0, &input))
 		return -EINVAL;
 
+	mutex_lock(&pdata->device->mutex);
 	if (pdata->touch_data[0]->prox_sensor_write)
-		pdata->touch_data[0]->prox_sensor_write(!!input);
+		ret = pdata->touch_data[0]->prox_sensor_write(!!input);
+	mutex_unlock(&pdata->device->mutex);
 
-	return count;
+	return ret < 0 ? ret : count;
 }
 
 /* generic userspace mode access: echo "<mode> <value>" > touch_mode */
@@ -274,6 +285,7 @@ static ssize_t touch_mode_store(struct device *dev,
 {
 	unsigned int mode;
 	int value;
+	int ret = -ENODEV;
 	struct nothing_touch_pdata *pdata = dev_get_drvdata(dev);
 
 	if (sscanf(buf, "%u %d", &mode, &value) != 2)
@@ -282,10 +294,12 @@ static ssize_t touch_mode_store(struct device *dev,
 	if (mode >= NT_Mode_NUM)
 		return -EINVAL;
 
+	mutex_lock(&pdata->device->mutex);
 	if (pdata->touch_data[0]->set_mode_value)
-		pdata->touch_data[0]->set_mode_value(mode, value);
+		ret = pdata->touch_data[0]->set_mode_value(mode, value);
+	mutex_unlock(&pdata->device->mutex);
 
-	return count;
+	return ret < 0 ? ret : count;
 }
 
 static ssize_t touch_mode_show(struct device *dev,
@@ -294,13 +308,17 @@ static ssize_t touch_mode_show(struct device *dev,
 	struct nothing_touch_pdata *pdata = dev_get_drvdata(dev);
 	int mode, len = 0;
 
-	if (!pdata->touch_data[0]->get_mode_value)
+	mutex_lock(&pdata->device->mutex);
+	if (!pdata->touch_data[0]->get_mode_value) {
+		mutex_unlock(&pdata->device->mutex);
 		return -ENODEV;
+	}
 
 	for (mode = 0; mode < NT_Mode_NUM; mode++)
 		len += scnprintf(buf + len, PAGE_SIZE - len, "%d %d\n", mode,
 				 pdata->touch_data[0]->get_mode_value(mode,
 							  NT_GET_CUR_VALUE));
+	mutex_unlock(&pdata->device->mutex);
 	return len;
 }
 
@@ -308,6 +326,58 @@ NT_SHOW_ATTR(panel_vendor, panel_vendor_read, "%c")
 NT_SHOW_ATTR(panel_color, panel_color_read, "%c")
 NT_SHOW_ATTR(panel_display, panel_display_read, "%c")
 NT_SHOW_ATTR(touch_vendor, touch_vendor_read, "%c")
+
+static ssize_t tune_show(struct device *dev, int tune, char *buf)
+{
+	struct nothing_touch_pdata *pdata = dev_get_drvdata(dev);
+	int ret = -ENODEV;
+
+	mutex_lock(&pdata->device->mutex);
+	if (pdata->touch_data[0]->get_tune)
+		ret = pdata->touch_data[0]->get_tune(tune);
+	mutex_unlock(&pdata->device->mutex);
+
+	return ret < 0 ? ret : scnprintf(buf, PAGE_SIZE, "%d\n", ret);
+}
+
+static ssize_t tune_store(struct device *dev, int tune, const char *buf,
+		size_t count)
+{
+	struct nothing_touch_pdata *pdata = dev_get_drvdata(dev);
+	int value, ret;
+
+	ret = kstrtoint(buf, 0, &value);
+	if (ret)
+		return ret;
+
+	if (value < 0 || value > (tune == NT_TUNE_EDGE ? 2 : 1))
+		return -EINVAL;
+
+	ret = -ENODEV;
+	mutex_lock(&pdata->device->mutex);
+	if (pdata->touch_data[0]->set_tune)
+		ret = pdata->touch_data[0]->set_tune(tune, value);
+	mutex_unlock(&pdata->device->mutex);
+
+	return ret < 0 ? ret : count;
+}
+
+#define NT_TUNE_ATTR(_name, _tune) \
+static ssize_t _name##_show(struct device *dev, \
+		struct device_attribute *attr, char *buf) \
+{ \
+	return tune_show(dev, _tune, buf); \
+} \
+static ssize_t _name##_store(struct device *dev, \
+		struct device_attribute *attr, const char *buf, size_t count) \
+{ \
+	return tune_store(dev, _tune, buf, count); \
+} \
+static DEVICE_ATTR_RW(_name)
+
+NT_TUNE_ATTR(glove_mode, NT_TUNE_GLOVE);
+NT_TUNE_ATTR(charger_mode, NT_TUNE_CHARGER);
+NT_TUNE_ATTR(edge_mode, NT_TUNE_EDGE);
 
 static DEVICE_ATTR(palm_sensor, (S_IRUGO | S_IWUSR | S_IWGRP),
 		   palm_sensor_show, palm_sensor_store);
@@ -321,6 +391,9 @@ static DEVICE_ATTR(panel_display, S_IRUGO, panel_display_show, NULL);
 static DEVICE_ATTR(touch_vendor, S_IRUGO, touch_vendor_show, NULL);
 
 static struct attribute *ntouch_attr_group[] = {
+	&dev_attr_glove_mode.attr,
+	&dev_attr_charger_mode.attr,
+	&dev_attr_edge_mode.attr,
 	&dev_attr_palm_sensor.attr,
 	&dev_attr_prox_sensor.attr,
 	&dev_attr_touch_mode.attr,
