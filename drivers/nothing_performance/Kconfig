@@ -1,8 +1,8 @@
 config NOTHING_PERFORMANCE_FEATURE
-	tristate "Enable nothing performance feature"
+	bool "Enable nothing performance feature"
 	default n
 	help
-	  Register vendor hook for nothing performance feature
+	  Nothing performance features, called directly from the kernel core
 
 config NOTHING_NAMED_THREAD_AFFINITY
 	bool "Given target cpu affinity to threads with sepcific name"
