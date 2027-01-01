@@ -8,8 +8,6 @@
 #include <linux/string.h>
 #include <linux/thermal_minidump.h>
 
-#include <trace/events/thermal.h>
-
 int thermal_minidump_update_data(struct minidump_data *md,
 	char *type, int *temp)
 {

@@ -567,8 +567,10 @@ static void create_thermal_message_node(void)
 		nt_thermal_dev.class = cls;
 		nt_thermal_dev.dev = device_create(nt_thermal_dev.class, NULL,
 						   'H', NULL, "thermal_message");
-		if (!nt_thermal_dev.dev) {
+		if (IS_ERR(nt_thermal_dev.dev)) {
 			pr_err("%s create device dev err\n", __func__);
+			nt_thermal_dev.dev = NULL;
+			nt_thermal_dev.class = NULL;
 			return;
 		}
 
@@ -639,7 +641,7 @@ static int nt_thermal_notify(struct notifier_block *self, unsigned long event,
 		break;
 	}
 
-	if (screen_last_status != screen_state) {
+	if (screen_last_status != screen_state && nt_thermal_dev.dev) {
 		sysfs_notify(&nt_thermal_dev.dev->kobj, NULL, "screen_state");
 		screen_last_status = screen_state;
 	}

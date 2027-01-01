@@ -237,3 +237,12 @@
 		qcom,display-panels = <&dsi_rm692e5_visionox_amoled_120hz_cmd>;
 	};
 };
+
+/* PMR735A does not answer on SPMI on this board (probe fails with -EIO) */
+&pmr735a_tz {
+	status = "disabled";
+};
+
+&pmr735a_temp_alarm {
+	status = "disabled";
+};

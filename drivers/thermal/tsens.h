@@ -235,6 +235,7 @@ struct tsens_device {
 	struct work_struct		therm_fwk_notify;
 	bool				tsens_reinit_wa;
 	int                             tsens_reinit_cnt;
+	struct minidump_data		*md;
 	struct tsens_sensor             sensor[0];
 };
 
