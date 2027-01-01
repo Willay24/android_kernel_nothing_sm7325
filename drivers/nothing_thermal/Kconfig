@@ -1,6 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-only
 
 config NOTHING_VIRTUAL_NTC
-	  tristate "Virtual NTC driver"
-	  default n
-	  help
-	    Provide the thermal zones for virtual NTCs.
+	tristate "Nothing virtual NTC driver"
+	depends on THERMAL && OF && PROC_FS
+	help
+	  Provide the thermal zones for the virtual shell NTCs.

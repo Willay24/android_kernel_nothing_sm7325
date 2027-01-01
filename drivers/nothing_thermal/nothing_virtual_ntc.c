@@ -3,401 +3,456 @@
  * Copyright (C) 2020-2022 Nothing. All rights reserved.
  */
 
-#define pr_fmt(fmt) "%s:%s " fmt, KBUILD_MODNAME, __func__
+#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/device.h>
 #include <linux/err.h>
-#include <linux/idr.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/proc_fs.h>
-#include <linux/thermal.h>
+#include <linux/sched.h>
 #include <linux/seq_file.h>
-#include <linux/slab.h>
-#include <linux/spinlock.h>
-#include <linux/types.h>
+#include <linux/string.h>
+#include <linux/thermal.h>
 #include <linux/uaccess.h>
-#include <linux/version.h>
-#include <trace/hooks/thermal.h>
+#include <linux/workqueue.h>
 
-enum {
-	SHELL_FRONT = 0,
-	SHELL_FRAME,
-	SHELL_BACK,
-	SHELL_MAX,
-	SHELL_AMBIENT,
-    MAX_SIZE
+#define BUF_LEN		64
+#define TRIPS_NUM	2
+#define TRIPS_HYST	1000
+#define TRIPS_TEMP	125000
+
+#define FEED_PERIOD_MS	2000
+/* A userspace writer takes over for this long after each write. */
+#define USER_HOLD_MS	10000
+
+/* The order is the userspace index. */
+static const char * const ntc_names[] = {
+	"shell_front",
+	"shell_frame",
+	"shell_back",
+	"shell_max",
+	"shell_ambient",
 };
 
-#define BUF_LEN		256
-#define TRIPS_NUM 2
-#define TRIPS_HYST 1000
-#define TRIPS_TEMP 125000
+#define NTC_NUM		ARRAY_SIZE(ntc_names)
 
-static DEFINE_IDA(virtual_temp_ida);
-static DEFINE_SPINLOCK(sync_temp_lock);
-static int virtual_temp[MAX_SIZE];
+struct ntc_trip {
+	int temperature;
+	int hysteresis;
+};
 
-static bool trace_handler_registered;
-
-struct virtual_temp {
+struct virtual_ntc {
 	struct thermal_zone_device *tzd;
+	struct ntc_trip trips[TRIPS_NUM];
 	int id;
-
-	int ntrips;
-	struct thermal_trip *trips;
 	int prev_low_trip;
 	int prev_high_trip;
 	int prev_temp;
-
-	spinlock_t trips_lock;
 };
 
-static struct virtual_temp *virtual_ntc[MAX_SIZE];
+/* Protects ntc_list and the trip state. Not taken by the zone callbacks. */
+static DEFINE_MUTEX(ntc_lock);
+static struct virtual_ntc *ntc_list[NTC_NUM];
+static int ntc_temp[NTC_NUM];
 
-static const struct of_device_id virtual_of_match[] = {
-	{ .compatible = "nothing,virtual-ntc" },
-	{},
+static struct class *ntc_class;
+static struct device *ntc_dev;
+
+static bool self_feed = true;
+module_param(self_feed, bool, 0644);
+MODULE_PARM_DESC(self_feed, "Fill the shell zones from board thermistors when userspace does not");
+
+/*
+ * Without Nothing's userspace service nothing writes the zones. These are board
+ * thermistors near each surface, reported as they are: an approximation, not a
+ * calibrated shell temperature.
+ */
+static const char * const ntc_sources[] = {
+	"msm-skin-therm-usr",	/* shell_front */
+	"chg-skin-therm-usr",	/* shell_frame */
+	"quiet-therm-usr",	/* shell_back */
 };
 
-static int get_temp(struct thermal_zone_device *tz,
-					int *temp)
+static unsigned long user_write_jiffies;
+static bool user_wrote;
+
+static int ntc_get_temp(struct thermal_zone_device *tz, int *temp)
 {
-	struct virtual_temp *hst;
+	struct virtual_ntc *ntc = tz->devdata;
 
-	if (!temp || !tz)
+	*temp = READ_ONCE(ntc_temp[ntc->id]);
+
+	return 0;
+}
+
+static int ntc_get_trip_type(struct thermal_zone_device *tz, int trip,
+			     enum thermal_trip_type *type)
+{
+	if (trip < 0 || trip >= TRIPS_NUM)
+		return -EDOM;
+
+	*type = THERMAL_TRIP_PASSIVE;
+
+	return 0;
+}
+
+static int ntc_get_trip_temp(struct thermal_zone_device *tz, int trip,
+			     int *temp)
+{
+	struct virtual_ntc *ntc = tz->devdata;
+
+	if (trip < 0 || trip >= TRIPS_NUM)
+		return -EDOM;
+
+	*temp = READ_ONCE(ntc->trips[trip].temperature);
+
+	return 0;
+}
+
+static int ntc_set_trip_temp(struct thermal_zone_device *tz, int trip,
+			     int temp)
+{
+	struct virtual_ntc *ntc = tz->devdata;
+
+	if (trip < 0 || trip >= TRIPS_NUM)
+		return -EDOM;
+
+	WRITE_ONCE(ntc->trips[trip].temperature, temp);
+
+	return 0;
+}
+
+static int ntc_get_trip_hyst(struct thermal_zone_device *tz, int trip,
+			     int *hyst)
+{
+	struct virtual_ntc *ntc = tz->devdata;
+
+	if (trip < 0 || trip >= TRIPS_NUM)
+		return -EDOM;
+
+	*hyst = READ_ONCE(ntc->trips[trip].hysteresis);
+
+	return 0;
+}
+
+static int ntc_set_trip_hyst(struct thermal_zone_device *tz, int trip,
+			     int hyst)
+{
+	struct virtual_ntc *ntc = tz->devdata;
+
+	if (trip < 0 || trip >= TRIPS_NUM)
+		return -EDOM;
+
+	WRITE_ONCE(ntc->trips[trip].hysteresis, hyst);
+
+	return 0;
+}
+
+static struct thermal_zone_device_ops ntc_zone_ops = {
+	.get_temp = ntc_get_temp,
+	.get_trip_type = ntc_get_trip_type,
+	.get_trip_temp = ntc_get_trip_temp,
+	.set_trip_temp = ntc_set_trip_temp,
+	.get_trip_hyst = ntc_get_trip_hyst,
+	.set_trip_hyst = ntc_set_trip_hyst,
+};
+
+static struct thermal_zone_params ntc_zone_params = {
+	.governor_name = "user_space",
+	.no_hwmon = true,
+};
+
+/* Input format: "<index> <temperature in millicelsius>" */
+static int ntc_update(const char *buf)
+{
+	int low = -INT_MAX, high = INT_MAX;
+	struct virtual_ntc *ntc;
+	unsigned int index;
+	bool trigger;
+	int temp, i;
+
+	if (sscanf(buf, "%u %d", &index, &temp) != 2 || index >= NTC_NUM)
 		return -EINVAL;
 
-	hst = tz->devdata;
-	*temp = virtual_temp[hst->id];
-	return 0;
-}
+	mutex_lock(&ntc_lock);
 
-static int set_trip_temp(struct thermal_zone_device *tz, int trip,
-				    int temp)
-{
-	struct virtual_temp *hst = tz->devdata;
-	unsigned long flags;
-
-	if (trip >= hst->ntrips || trip < 0)
-		return -EDOM;
-
-	spin_lock_irqsave(&hst->trips_lock, flags);
-	hst->trips[trip].temperature = temp;
-	spin_unlock_irqrestore(&hst->trips_lock, flags);
-
-	pr_info("trips[%d].temperature = %d", trip, temp);
-
-	return 0;
-}
-
-static int set_trip_hyst(struct thermal_zone_device *tz, int trip,
-				    int hyst)
-{
-	struct virtual_temp *hst = tz->devdata;
-	unsigned long flags;
-
-	if (trip >= hst->ntrips || trip < 0)
-		return -EDOM;
-
-	spin_lock_irqsave(&hst->trips_lock, flags);
-	hst->trips[trip].hysteresis = hyst;
-	spin_unlock_irqrestore(&hst->trips_lock, flags);
-
-	pr_info("trips[%d].hysteresis = %d", trip, hyst);
-
-	return 0;
-}
-
-struct thermal_zone_device_ops virtual_thermal_zone_ops = {
-	.get_temp = get_temp,
-	.set_trip_temp = set_trip_temp,
-	.set_trip_hyst = set_trip_hyst,
-};
-
-static int build_trips(struct virtual_temp *hst)
-{
-	int i, ret = 0;
-
-	hst->ntrips = TRIPS_NUM;
-
-	hst->trips = kcalloc(hst->ntrips, sizeof(*hst->trips), GFP_KERNEL);
-	if (!hst->trips) {
-		ret = -ENOMEM;
-		return ret;
-	}
-
-	for(i = 0; i < hst->ntrips; i++){
-		hst->trips[i].hysteresis = TRIPS_HYST;
-		hst->trips[i].temperature = TRIPS_TEMP;
-		hst->trips[i].type = THERMAL_TRIP_PASSIVE;
-        hst->trips[i].priv = hst;
-	}
-
-	return ret;
-}
-
-static void tz_is_irq(void *unused, struct thermal_zone_device *tz, int *irq_wakeable) {
-    if (tz->polling_delay_jiffies == 0)
-        *irq_wakeable = 1;
-}
-
-static int virtual_temp_probe(struct platform_device *pdev)
-{
-	struct device *dev = &pdev->dev;
-	struct device_node *dev_node = dev->of_node;
-	struct thermal_zone_device *tz_dev;
-	struct virtual_temp *hst;
-	int ret = 0;
-	int mask = 0;
-	int result, i;
-
-	if (!of_device_is_available(dev_node)) {
-		pr_err("virtual-temp dev not found\n");
+	ntc = ntc_list[index];
+	if (!ntc) {
+		mutex_unlock(&ntc_lock);
 		return -ENODEV;
 	}
 
-	hst = kzalloc(sizeof(struct virtual_temp), GFP_KERNEL);
-	if (!hst) {
-		pr_err("alloc virtual_temp mem failed\n");
-		return -ENOMEM;
+	for (i = 0; i < TRIPS_NUM; i++) {
+		int trip_high = READ_ONCE(ntc->trips[i].temperature);
+		int trip_low = trip_high - READ_ONCE(ntc->trips[i].hysteresis);
+
+		if (trip_low < temp && trip_low > low)
+			low = trip_low;
+
+		if (trip_high > temp && trip_high < high)
+			high = trip_high;
 	}
 
-	result = ida_simple_get(&virtual_temp_ida, 0, 0, GFP_KERNEL);
-	if (result < 0) {
-		pr_err("genernal stlntc id failed\n");
-		ret = -EINVAL;
-		goto err_free_mem;
-	}
+	trigger = temp >= ntc->prev_high_trip || temp <= ntc->prev_low_trip ||
+		  abs(ntc->prev_temp - temp) >= 1000;
 
-	hst->id = result;
+	ntc->prev_low_trip = low;
+	ntc->prev_high_trip = high;
+	ntc->prev_temp = temp;
+	WRITE_ONCE(ntc_temp[index], temp);
+	pr_info_once("first update from %s: index %u, %d mC\n",
+		     current->comm, index, temp);
 
-	result = build_trips(hst);
-	if(result < 0){
-		pr_err("build_trips failed\n");
-		ret = -EINVAL;
-		goto err_remove_id;
-	}
+	if (trigger)
+		thermal_zone_device_update(ntc->tzd, THERMAL_TRIP_VIOLATED);
 
-	for (i = 0; i < hst->ntrips; i++)
-		mask |= 1 << i;
-
-	tz_dev = thermal_zone_device_register_with_trips(dev_node->name, hst->trips,
-            hst->ntrips, mask, hst, &virtual_thermal_zone_ops, NULL, 0, 0);
-	if (IS_ERR_OR_NULL(tz_dev)) {
-		pr_err("register thermal zone for virtual temp failed\n");
-		ret = -ENODEV;
-		goto err_free_trip;
-	}
-	thermal_zone_device_enable(tz_dev);
-	hst->tzd = tz_dev;
-	hst->prev_high_trip = INT_MAX;
-	hst->prev_low_trip = -INT_MAX;
-	hst->prev_temp = 0;
-	spin_lock_init(&hst->trips_lock);
-
-	virtual_ntc[hst->id] = hst;
-
-	platform_set_drvdata(pdev, hst);
-
-	if (!trace_handler_registered) {
-		register_trace_android_vh_thermal_pm_notify_suspend(tz_is_irq, NULL);
-		trace_handler_registered = true;
-	}
+	mutex_unlock(&ntc_lock);
 
 	return 0;
-err_free_trip:
-	kfree(hst->trips);
-err_remove_id:
-	ida_simple_remove(&virtual_temp_ida, result);
-err_free_mem:
-	kfree(hst);
+}
+
+static int ntc_max_temp(void)
+{
+	int i, temp = 0;
+
+	for (i = 0; i < NTC_NUM; i++)
+		temp = max(temp, READ_ONCE(ntc_temp[i]));
+
+	return temp;
+}
+
+static void ntc_feed(struct work_struct *work);
+static DECLARE_DELAYED_WORK(ntc_work, ntc_feed);
+
+static void ntc_note_user_write(void)
+{
+	WRITE_ONCE(user_write_jiffies, jiffies);
+	WRITE_ONCE(user_wrote, true);
+}
+
+static void ntc_feed(struct work_struct *work)
+{
+	struct thermal_zone_device *source;
+	char buf[BUF_LEN];
+	int i, temp, hottest = 0;
+
+	if (!self_feed ||
+	    (READ_ONCE(user_wrote) &&
+	     time_before(jiffies, READ_ONCE(user_write_jiffies) +
+			 msecs_to_jiffies(USER_HOLD_MS))))
+		goto again;
+
+	for (i = 0; i < ARRAY_SIZE(ntc_sources); i++) {
+		/* Looked up each time: sensors may probe after this driver */
+		source = thermal_zone_get_zone_by_name(ntc_sources[i]);
+		if (IS_ERR(source) || thermal_zone_get_temp(source, &temp))
+			continue;
+
+		hottest = max(hottest, temp);
+		scnprintf(buf, sizeof(buf), "%d %d", i, temp);
+		ntc_update(buf);
+	}
+
+	if (hottest) {
+		/* Index 3 is shell_max; ignored if the DT has no such node */
+		scnprintf(buf, sizeof(buf), "3 %d", hottest);
+		ntc_update(buf);
+	}
+
+again:
+	queue_delayed_work(system_freezable_power_efficient_wq, &ntc_work,
+			   msecs_to_jiffies(FEED_PERIOD_MS));
+}
+
+/* /sys/class/virtual_temp/shell/data */
+static ssize_t data_show(struct device *dev, struct device_attribute *attr,
+			 char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", ntc_max_temp());
+}
+
+static ssize_t data_store(struct device *dev, struct device_attribute *attr,
+			  const char *buf, size_t count)
+{
+	int ret = ntc_update(buf);
+
+	if (ret)
+		return ret;
+	ntc_note_user_write();
+	return count;
+}
+static DEVICE_ATTR_RW(data);
+
+/* /proc/shell-temp, used by the Phone (1) vendor thermal HAL */
+static ssize_t ntc_proc_write(struct file *file, const char __user *buf,
+			      size_t count, loff_t *pos)
+{
+	char tmp[BUF_LEN];
+	size_t len = min_t(size_t, count, sizeof(tmp) - 1);
+	int ret;
+
+	if (copy_from_user(tmp, buf, len))
+		return -EFAULT;
+	tmp[len] = '\0';
+
+	ret = ntc_update(tmp);
+	if (ret)
+		return ret;
+	ntc_note_user_write();
+	return count;
+}
+
+static int ntc_proc_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "%d", ntc_max_temp());
+
+	return 0;
+}
+
+static int ntc_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, ntc_proc_show, NULL);
+}
+
+static const struct proc_ops ntc_proc_ops = {
+	.proc_open = ntc_proc_open,
+	.proc_read = seq_read,
+	.proc_write = ntc_proc_write,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release,
+};
+
+static int virtual_ntc_probe(struct platform_device *pdev)
+{
+	struct device_node *np = pdev->dev.of_node;
+	struct virtual_ntc *ntc;
+	int id, i;
+
+	id = match_string(ntc_names, NTC_NUM, np->name);
+	if (id < 0) {
+		dev_err(&pdev->dev, "unknown node %s\n", np->name);
+		return -EINVAL;
+	}
+
+	ntc = devm_kzalloc(&pdev->dev, sizeof(*ntc), GFP_KERNEL);
+	if (!ntc)
+		return -ENOMEM;
+
+	ntc->id = id;
+	ntc->prev_low_trip = -INT_MAX;
+	ntc->prev_high_trip = INT_MAX;
+	for (i = 0; i < TRIPS_NUM; i++) {
+		ntc->trips[i].temperature = TRIPS_TEMP;
+		ntc->trips[i].hysteresis = TRIPS_HYST;
+	}
+
+	ntc->tzd = thermal_zone_device_register(np->name, TRIPS_NUM,
+						GENMASK(TRIPS_NUM - 1, 0), ntc,
+						&ntc_zone_ops,
+						&ntc_zone_params, 0, 0);
+	if (IS_ERR(ntc->tzd))
+		return PTR_ERR(ntc->tzd);
+
+	platform_set_drvdata(pdev, ntc);
+
+	mutex_lock(&ntc_lock);
+	ntc_list[id] = ntc;
+	mutex_unlock(&ntc_lock);
+
+	dev_info(&pdev->dev, "registered %s (index %d)\n", np->name, id);
+
+	return 0;
+}
+
+static int virtual_ntc_remove(struct platform_device *pdev)
+{
+	struct virtual_ntc *ntc = platform_get_drvdata(pdev);
+
+	mutex_lock(&ntc_lock);
+	ntc_list[ntc->id] = NULL;
+	mutex_unlock(&ntc_lock);
+
+	thermal_zone_device_unregister(ntc->tzd);
+
+	return 0;
+}
+
+static const struct of_device_id virtual_ntc_of_match[] = {
+	{ .compatible = "nothing,virtual-ntc" },
+	/* Older DTBs in vendor_boot still use the Phone (1) name */
+	{ .compatible = "nothing,simulated-ntc" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, virtual_ntc_of_match);
+
+static struct platform_driver virtual_ntc_driver = {
+	.driver = {
+		.name = "virtual-ntc",
+		.of_match_table = virtual_ntc_of_match,
+	},
+	.probe = virtual_ntc_probe,
+	.remove = virtual_ntc_remove,
+};
+
+static int __init virtual_ntc_init(void)
+{
+	int ret;
+
+	ntc_class = class_create(THIS_MODULE, "virtual_temp");
+	if (IS_ERR(ntc_class))
+		return PTR_ERR(ntc_class);
+
+	ntc_dev = device_create(ntc_class, NULL, MKDEV(0, 0), NULL, "shell");
+	if (IS_ERR(ntc_dev)) {
+		ret = PTR_ERR(ntc_dev);
+		goto err_class;
+	}
+
+	ret = device_create_file(ntc_dev, &dev_attr_data);
+	if (ret)
+		goto err_device;
+
+	if (!proc_create("shell-temp", 0666, NULL, &ntc_proc_ops)) {
+		ret = -ENOMEM;
+		goto err_file;
+	}
+
+	ret = platform_driver_register(&virtual_ntc_driver);
+	if (ret)
+		goto err_proc;
+
+	queue_delayed_work(system_freezable_power_efficient_wq, &ntc_work,
+			   msecs_to_jiffies(FEED_PERIOD_MS));
+
+	return 0;
+
+err_proc:
+	remove_proc_entry("shell-temp", NULL);
+err_file:
+	device_remove_file(ntc_dev, &dev_attr_data);
+err_device:
+	device_unregister(ntc_dev);
+err_class:
+	class_destroy(ntc_class);
 	return ret;
 }
 
-static int virtual_temp_remove(struct platform_device *pdev)
+static void __exit virtual_ntc_exit(void)
 {
-	struct virtual_temp *hst = platform_get_drvdata(pdev);
-
-	if (hst) {
-		platform_set_drvdata(pdev, NULL);
-		thermal_zone_device_unregister(hst->tzd);
-		if(hst->trips)
-			kfree(hst->trips);
-		kfree(hst);
-	}
-
-	if (trace_handler_registered) {
-		unregister_trace_android_vh_thermal_pm_notify_suspend(tz_is_irq, NULL);
-		trace_handler_registered = false;
-	}
-
-	return 0;
+	cancel_delayed_work_sync(&ntc_work);
+	platform_driver_unregister(&virtual_ntc_driver);
+	remove_proc_entry("shell-temp", NULL);
+	device_remove_file(ntc_dev, &dev_attr_data);
+	device_unregister(ntc_dev);
+	class_destroy(ntc_class);
 }
 
-static struct platform_driver virtual_temp_platdrv = {
-	.driver = {
-		.name		= "virtual-temp",
-		.owner		= THIS_MODULE,
-		.of_match_table = virtual_of_match,
-	},
-	.probe	= virtual_temp_probe,
-	.remove = virtual_temp_remove,
-};
-
-
-static ssize_t attr_store(struct device *dev,
-        struct device_attribute *attr,
-        const char *buf, size_t count)
-{
-    int ret, temp, len, i;
-    int low = -INT_MAX;
-    int high = INT_MAX;
-    unsigned int index = 0;
-    char tmp[BUF_LEN + 1];
-    unsigned long flags;
-    bool is_trigger = false;
-
-
-    if (count == 0) {
-        return 0;
-    }
-
-    if (count > BUF_LEN) {
-        len = BUF_LEN;
-    } else {
-        len = count;
-    }
-
-    strncpy(tmp, buf, len);
-
-    if (tmp[len-1] == '\n') {
-        tmp[len-1] = '\0';
-    } else {
-        tmp[len] = '\0';
-    }
-
-    ret = sscanf(tmp, "%d %d", &index, &temp);
-    if (ret < 2) {
-        pr_err("store failed, ret=%d\n", ret);
-        return count;
-    }
-
-    if (index >= MAX_SIZE) {
-        pr_err("store invalid params\n");
-        return count;
-    }
-
-    if (virtual_ntc[index]->trips != NULL) {
-        spin_lock_irqsave(&virtual_ntc[index]->trips_lock, flags);
-        for (i = 0; i < TRIPS_NUM; i++) {
-            int trip_low, trip_high;
-
-            trip_low = virtual_ntc[index]->trips[i].temperature - virtual_ntc[index]->trips[i].hysteresis;
-            trip_high = virtual_ntc[index]->trips[i].temperature;
-
-            if (trip_low < temp && trip_low > low)
-                low = trip_low;
-
-            if (trip_high > temp && trip_high < high)
-                high = trip_high;
-        }
-
-        if (temp >= virtual_ntc[index]->prev_high_trip || temp <= virtual_ntc[index]->prev_low_trip) {
-            pr_info("trigger! virtual_ntc[%d]: prev_low_trip = %d, prev_high_trip = %d\n", index, virtual_ntc[index]->prev_low_trip, virtual_ntc[index]->prev_high_trip);
-            pr_info("virtual_ntc[%d]: trip_low = %d, trip_high = %d, temp = %d\n", index, low, high, temp);
-            is_trigger = true;
-        }
-
-        virtual_ntc[index]->prev_low_trip = low;
-        virtual_ntc[index]->prev_high_trip = high;
-
-        spin_unlock_irqrestore(&virtual_ntc[index]->trips_lock, flags);
-    }
-
-    if (abs(virtual_ntc[index]->prev_temp - temp) >= 1000)
-        is_trigger = true;
-
-    spin_lock_irqsave(&sync_temp_lock, flags);
-    virtual_temp[index] = temp;
-    spin_unlock_irqrestore(&sync_temp_lock, flags);
-    virtual_ntc[index]->prev_temp = temp;
-
-    if (is_trigger && virtual_ntc[index]->tzd != NULL) {
-        thermal_zone_device_update(virtual_ntc[index]->tzd, THERMAL_TRIP_VIOLATED);
-    }
-
-    return count;
-}
-
-static ssize_t attr_show(struct device *dev,
-        struct device_attribute *attr,
-        char *buf)
-{
-    int temp = 0, index, val;
-    unsigned long flags;
-
-    spin_lock_irqsave(&sync_temp_lock, flags);
-    for (index = 0; index < MAX_SIZE; index++) {
-        if (virtual_temp[index] > temp) {
-            temp = virtual_temp[index];
-        }
-        printk("virtual_temp[%d] is %d", index, virtual_temp[index]);
-    }
-    spin_unlock_irqrestore(&sync_temp_lock, flags);
-
-    val = sprintf(buf, "%d\n", temp);
-    printk("Max virtual temp is %d", temp);
-    return val;
-}
-
-static struct class *virtual_temp_class;
-static struct device *dev;
-
-static DEVICE_ATTR(data, 0644, attr_show, attr_store);
-
-static int __init init_virtual_temp(void)
-{
-    int ret = 0;
-	printk("Init virtual_temp dev\n");
-    virtual_temp_class = class_create("virtual_temp");
-    if (IS_ERR(virtual_temp_class)) {
-        ret = PTR_ERR(virtual_temp_class);
-        printk(KERN_ALERT "Failed to create class.\n");
-        return ret;
-    }
-
-    dev = device_create(virtual_temp_class, NULL, MKDEV(100,0), NULL, "shell");
-    if (IS_ERR(dev)) {
-        ret = PTR_ERR(dev);
-        printk(KERN_ALERT "Failed to create device\n");
-        return ret;
-    }
-
-    ret = device_create_file(dev, &dev_attr_data);
-    if (ret < 0) {
-        printk(KERN_ALERT "Failed to create attribute file.\n");
-        return ret;
-    }
-
-	spin_lock_init(&sync_temp_lock);
-
-	return platform_driver_register(&virtual_temp_platdrv);
-}
-
-static void __exit cleanup_virtual_temp(void)
-{
-    printk("Cleanup virtual_temp\n");
-	platform_driver_unregister(&virtual_temp_platdrv);
-    device_remove_file(dev, &dev_attr_data);
-    device_destroy(virtual_temp_class, MKDEV(100, 0));
-    class_destroy(virtual_temp_class);
-}
-
-
-module_init(init_virtual_temp);
-module_exit(cleanup_virtual_temp);
+module_init(virtual_ntc_init);
+module_exit(virtual_ntc_exit);
+MODULE_DESCRIPTION("Nothing virtual NTC driver");
 MODULE_LICENSE("GPL v2");

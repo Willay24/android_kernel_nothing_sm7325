@@ -2332,6 +2332,14 @@ static int icnss_tcdev_set_cur_state(struct thermal_cooling_device *tcdev,
 	if (!ret)
 		icnss_tcdev->curr_thermal_state = thermal_state;
 	mutex_unlock(&penv->tcdev_lock);
+
+	/*
+	 * The thermal core sets state 0 while the cooling device registers,
+	 * when the WLAN driver is still loading and returns -EAGAIN.
+	 */
+	if (ret == -EAGAIN && !thermal_state)
+		return 0;
+
 	if (ret) {
 		icnss_pr_err("Setting Current Thermal State Failed: %d,for cdev id %d",
 			     ret, icnss_tcdev->tcdev_id);

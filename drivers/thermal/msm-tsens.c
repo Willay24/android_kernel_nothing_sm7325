@@ -14,17 +14,24 @@
 #include <linux/io.h>
 #include <linux/slab.h>
 #include <linux/thermal.h>
+#include <linux/thermal_minidump.h>
 #include "tsens.h"
 #include "thermal_core.h"
 
 LIST_HEAD(tsens_device_list);
+static int tsens_md_id;
 
 static int tsens_get_temp(void *data, int *temp)
 {
 	struct tsens_sensor *s = data;
 	struct tsens_device *tmdev = s->tmdev;
+	int ret;
 
-	return tmdev->ops->get_temp(s, temp);
+	ret = tmdev->ops->get_temp(s, temp);
+	if (!ret && tmdev->md && !IS_ERR_OR_NULL(s->tzd))
+		thermal_minidump_update_data(tmdev->md, s->tzd->type, temp);
+
+	return ret;
 }
 
 static int tsens_get_zeroc_status(void *data, int *status)
@@ -339,6 +346,12 @@ static int tsens_thermal_zone_register(struct tsens_device *tmdev)
 
 static int tsens_tm_remove(struct platform_device *pdev)
 {
+	struct tsens_device *tmdev = platform_get_drvdata(pdev);
+
+	if (tmdev) {
+		thermal_minidump_unregister(tmdev->md);
+		tmdev->md = NULL;
+	}
 	platform_set_drvdata(pdev, NULL);
 
 	return 0;
@@ -453,6 +466,10 @@ static int tsens_tm_probe(struct platform_device *pdev)
 	if (!tmdev->ipc_log2)
 		pr_debug("%s : unable to create IPC Logging 2 for tsens %pa\n",
 					__func__, &tmdev->phys_addr_tm);
+
+	/* Region names must be unique and fit the minidump table */
+	snprintf(tsens_name, sizeof(tsens_name), "tsens%d", tsens_md_id++);
+	tmdev->md = thermal_minidump_register(tsens_name);
 
 	list_add_tail(&tmdev->list, &tsens_device_list);
 	platform_set_drvdata(pdev, tmdev);
