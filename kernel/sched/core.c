@@ -6,6 +6,8 @@
  *
  *  Copyright (C) 1991-2002  Linus Torvalds
  */
+#include <linux/nothing_performance.h>
+
 #include "sched.h"
 
 #include <linux/nospec.h>
@@ -7927,6 +7929,9 @@ long sched_setaffinity(pid_t pid, const struct cpumask *in_mask)
 	 * ignore the setaffinity request so that it can't sabotage itself.
 	 */
 	if (task_is_unity_game(p))
+		goto out_put_task;
+
+	if (nt_affinity_skip_setaffinity(p, in_mask))
 		goto out_put_task;
 
 	if (p->flags & PF_NO_SETAFFINITY) {

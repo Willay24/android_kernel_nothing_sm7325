@@ -14,20 +14,18 @@
 #include <linux/string.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
-#include <linux/atomic/atomic-instrumented.h>
+#include <linux/atomic.h>
 
 #include <kernel/sched/sched.h>
 
 #include <uapi/linux/prctl.h>
 
-#include <trace/hooks/vendor_hooks.h>
-#include <trace/hooks/sys.h>
-#include <trace/hooks/sched.h>
+#include <linux/nothing_performance.h>
+#include <linux/prctl.h>
 
 #include "nothing_named_thread_affinity.h"
 #include "nt_performance_proc.h"
 #include "nt_performance_print.h"
-#include "nt_performance_common.h"
 
 #ifdef TAG
 #undef TAG
@@ -94,14 +92,12 @@ void reset_target_info_and_work(void);
 DEFINE_SPINLOCK(target_info_spinlock);
 void inline lock_target_info(void)
 {
-	unsigned long flags = 0;
-	spin_lock_irqsave(&target_info_spinlock, flags);
+	spin_lock(&target_info_spinlock);
 }
 
 void inline unlock_target_info(void)
 {
-	unsigned long flags = 0;
-	spin_unlock_irqrestore(&target_info_spinlock, flags);
+	spin_unlock(&target_info_spinlock);
 }
 
 int get_target_info(pid_t *pid, named_thread_affinity_policy *list)
@@ -243,6 +239,8 @@ static void set_task_affinity_delay_work(struct work_struct *work)
 
 	rcu_read_lock();
 	t = find_task_by_vpid(pid);
+	if (t)
+		get_task_struct(t);
 	rcu_read_unlock();
 	if (!t) {
 		pr_err("Task not found after delay: %d", pid);
@@ -256,6 +254,7 @@ static void set_task_affinity_delay_work(struct work_struct *work)
 	if (!cpumask_test_cpu(task_cpu(t), &new_mask)
 			&& (READ_ONCE(t->__state) == TASK_UNINTERRUPTIBLE)) {
 		pr_info("Delay to set cpu affinity to task due to uninterruptible %s:%d %*pbl", t->comm, t->pid, cpumask_pr_args(&new_mask));
+		put_task_struct(t);
 		goto requeue;
 	} else {
 		ret = nt_sched_setaffinity(t, &new_mask, silence);
@@ -263,6 +262,7 @@ static void set_task_affinity_delay_work(struct work_struct *work)
 			pr_err("Failed to set cpu affinity to task %s:%d %*pbl, err = %d", t->comm, t->pid, cpumask_pr_args(&new_mask), ret);
 		}
 	}
+	put_task_struct(t);
 
 done:
 	clean_delay_work(delay_work);
@@ -292,8 +292,7 @@ static int queue_set_task_affinity_delay_work(int pid, cpumask_t *new_mask, bool
 	atomic_inc(&set_task_affinity_work_count);
 
 	for (i = 0; i < MAX_SET_TASK_AFFINITY_WORK_COUNT; i++) {
-		if (atomic_read(&set_task_affinity_work_list[i].in_use) == DISABLE) {
-			atomic_set(&set_task_affinity_work_list[i].in_use, ENABLE);
+		if (atomic_cmpxchg(&set_task_affinity_work_list[i].in_use, DISABLE, ENABLE) == DISABLE) {
 			delay_work = &set_task_affinity_work_list[i];
 			break;
 		}
@@ -799,7 +798,7 @@ int create_nt_named_thread_affinity_proc_node(void)
 
 	target_pid_node_pentry = proc_create(
 			"pid",
-			S_IRUGO | S_IWUGO,
+			0644,
 			nt_named_thread_affinity_dir_pentry,
 			&target_pid_proc_fops);
 	if (!target_pid_node_pentry) {
@@ -810,7 +809,7 @@ int create_nt_named_thread_affinity_proc_node(void)
 
 	target_named_thread_affinity_node_pentry = proc_create(
 			"named_thread_affinity",
-			S_IRUGO | S_IWUGO,
+			0644,
 			nt_named_thread_affinity_dir_pentry,
 			&target_named_thread_affinity_proc_fops);
 	if (!target_named_thread_affinity_node_pentry) {
@@ -821,7 +820,7 @@ int create_nt_named_thread_affinity_proc_node(void)
 
 	reset_node_pentry = proc_create(
 			"reset",
-			S_IRUGO | S_IWUGO,
+			0644,
 			nt_named_thread_affinity_dir_pentry,
 			&reset_proc_fops);
 	if (!reset_node_pentry) {
@@ -832,7 +831,7 @@ int create_nt_named_thread_affinity_proc_node(void)
 
 	debug_node_pentry = proc_create(
 			"debug",
-			S_IRUGO | S_IWUGO,
+			0644,
 			nt_named_thread_affinity_dir_pentry,
 			&debug_proc_fops);
 	if (!debug_node_pentry) {
@@ -885,50 +884,6 @@ bool is_skip_process_setaffinity(struct task_struct *p, const struct cpumask *in
 	}
 
 	return false;
-}
-
-void check_setaffinity_skip_by_named_thread_affinity(void *ignore, struct task_struct *p, const struct cpumask *in_mask, bool *skip)
-{
-	if (!p || !in_mask || !skip) {
-		return;
-	}
-
-	if (!is_target_info_sufficient()) {
-		return;
-	}
-
-	*skip = is_skip_process_setaffinity(p, in_mask);
-}
-
-void set_thread_affinity_on_set_name(void *ignore, int option, struct task_struct *p)
-{
-	if (!p) {
-		return;
-	}
-
-	if (option == PR_SET_NAME) {
-		set_named_thread_affinity(p);
-	}
-}
-
-bool check_vendor_hooks(void)
-{
-	int ret = 0;
-
-	if (!hook_trace_android_vh_syscall_prctl_finished) {
-		pr_err("Check trace_android_vh_syscall_prctl_finished register failed");
-		ret = -EPERM;
-		goto out;
-	}
-
-	if (!hook_trace_android_vh_sched_setaffinity_early) {
-		pr_err("Check trace_android_vh_sched_setaffinity_early register failed");
-		ret = -EPERM;
-		goto out;
-	}
-
-out:
-	return ret;
 }
 
 void cancel_all_delay_work(void)
@@ -1014,6 +969,17 @@ void reset_target_info_and_work(void)
 	cancel_all_delay_work();
 }
 
+bool nt_affinity_skip_setaffinity(struct task_struct *p, const struct cpumask *in_mask)
+{
+	return is_target_info_sufficient() && is_skip_process_setaffinity(p, in_mask);
+}
+
+void nt_affinity_on_set_name(struct task_struct *p)
+{
+	/* The workqueue exists once target info can be sufficient */
+	set_named_thread_affinity(p);
+}
+
 int nt_named_thread_affinity_init(void)
 {
 	int ret = 0;
@@ -1027,12 +993,6 @@ int nt_named_thread_affinity_init(void)
 	if (ret) {
 		pr_err("Failed to init set_task_affinity_wq");
 		goto out;
-	}
-
-	ret = check_vendor_hooks();
-	if (ret) {
-		pr_err("Failed to register vendor hooks");
-		goto clean_wq;
 	}
 
 	ret = create_nt_named_thread_affinity_proc_node();
