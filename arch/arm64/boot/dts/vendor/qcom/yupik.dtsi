@@ -349,7 +349,12 @@
 
 	pil_adsp_mem: adsp@86700000 {
 		no-map;
-		reg = <0x0 0x86700000 0x0 0x4000000>;
+		reg = <0x0 0x86700000 0x0 0x2800000>;
+	};
+
+	pil_cdsp_mem: cdsp@88f00000 {
+		no-map;
+		reg = <0x0 0x88f00000 0x0 0x1e00000>;
 	};
 
 	adsp_mem: adsp_region {
@@ -393,11 +398,6 @@
 	pil_wpss_mem: wlan@9ae00000 {
 		no-map;
 		reg = <0x0 0x9ae00000 0x0 0x1900000>;
-	};
-
-	pil_cdsp_mem: cdsp@9c700000 {
-		no-map;
-		reg = <0x0 0x9c700000 0x0 0x1e00000>;
 	};
 
 	removed_mem: removed_region@c0000000 {
