@@ -253,3 +253,11 @@
 		memory-region = <&pil_gpu_micro_code_mem>;
 	};
 };
+
+&pil_adsp_mem {
+	reg = <0x0 0x86700000 0x0 0x2800000>;
+};
+
+&pil_cdsp_mem {
+	reg = <0x0 0x88f00000 0x0 0x1e00000>;
+};
