@@ -1260,7 +1260,7 @@ unlock_return:
 	spin_unlock(&cluster->sync_lock);
 }
 
-static inline void cpu_prepare(struct lpm_cpu *cpu, int cpu_index,
+static inline int cpu_prepare(struct lpm_cpu *cpu, int cpu_index,
 				bool from_idle)
 {
 	struct lpm_cpu_level *cpu_level = &cpu->levels[cpu_index];
@@ -1277,8 +1277,9 @@ static inline void cpu_prepare(struct lpm_cpu *cpu, int cpu_index,
 	 */
 
 	if (from_idle && cpu_level->is_reset)
-		cpu_pm_enter();
+		return cpu_pm_enter();
 
+	return 0;
 }
 
 static inline void cpu_unprepare(struct lpm_cpu *cpu, int cpu_index,
@@ -1449,6 +1450,7 @@ static int lpm_cpuidle_enter(struct cpuidle_device *dev,
 	ktime_t start = ktime_get();
 	uint64_t start_time = ktime_to_ns(start), end_time;
 	int ret = -EBUSY;
+	int pm_err;
 
 	if (sleep_disabled) {
 		cpu_do_idle();
@@ -1458,13 +1460,16 @@ static int lpm_cpuidle_enter(struct cpuidle_device *dev,
 	/* Read the timer from the CPU that is entering idle */
 	per_cpu(next_hrtimer, dev->cpu) = tick_nohz_get_next_hrtimer();
 
-	cpu_prepare(cpu, idx, true);
+	pm_err = cpu_prepare(cpu, idx, true);
+	if (pm_err)
+		pr_debug("CPU%u: cpu_pm_enter refused: %d\n",
+				    dev->cpu, pm_err);
 	cluster_prepare(cpu->parent, cpumask, idx, true, start_time);
 
 	RCU_NONIDLE(trace_cpu_idle_enter(idx));
 	lpm_stats_cpu_enter(idx, start_time);
 
-	if (need_resched() || is_IPI_pending(cpumask_of(dev->cpu)))
+	if (pm_err || need_resched() || is_IPI_pending(cpumask_of(dev->cpu)))
 		goto exit;
 
 	if (idx == cpu->nlevels - 1)
@@ -1480,7 +1485,8 @@ exit:
 	lpm_stats_cpu_exit(idx, end_time, success);
 
 	cluster_unprepare(cpu->parent, cpumask, idx, true, end_time, success);
-	cpu_unprepare(cpu, idx, true);
+	/* A failed enter was already unwound with CPU_PM_ENTER_FAILED */
+	cpu_unprepare(cpu, idx, !pm_err);
 	dev->last_residency = ktime_us_delta(ktime_get(), start);
 	update_history(dev, idx);
 	RCU_NONIDLE(trace_cpu_idle_exit(idx, ret));
@@ -1514,7 +1520,9 @@ static int lpm_cpuidle_s2idle(struct cpuidle_device *dev,
 		return -EPERM;
 	}
 
-	cpu_prepare(cpu, idx, true);
+	ret = cpu_prepare(cpu, idx, true);
+	if (ret)
+		return ret;
 	cluster_prepare(cpu->parent, cpumask, idx, false, 0);
 
 	ret = psci_enter_sleep(cpu, idx, false);
